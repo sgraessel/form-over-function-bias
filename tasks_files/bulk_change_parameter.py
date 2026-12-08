@@ -53,7 +53,7 @@ if __name__ == "__main__":
         if not file.endswith(".json"):
             continue
 
-        if file == "standard_tasks_template.json":
+        if file == "tasks_template.json":
             continue
         if file == "meta_tasks.json":
             continue

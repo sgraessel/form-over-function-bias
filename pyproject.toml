@@ -5,11 +5,11 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "form-over-function-bias"
 version = "0.1.0"
-description = "Linguistic bias towards Standard American English in LLM-as-a-judge"
+description = "Do LLM judges prefer English answers, even when they contain a mistake?"
 readme = "README.md"
 requires-python = ">=3.12"
 
-# Core: answer generation, rewriting and judging with API models.
+# Core: rewriting answers, judging with API models, metrics.
 dependencies = [
     "anthropic>=0.71.0",
     "google-cloud-storage>=2.19",
@@ -19,7 +19,7 @@ dependencies = [
     "pandas>=2.3.0",
     "polars>=1.30",
     "pyyaml>=6.0.2",
-    "tqdm>=4.67.1",
+    "rouge-score>=0.1.2",
     "xlsxwriter>=3.2.5",
 ]
 
@@ -29,22 +29,10 @@ dependencies = [
 vllm = [
     "vllm>=0.11.0; python_version < '3.14'",
 ]
-# Scripts in src/evaluation/ (readability, reasoning analysis, plots, similarity).
+# Reasoning analysis (src/evaluation/analyze_reasonings.py).
 analysis = [
-    "bert-score>=0.3.13",
     "bertopic>=0.17.3",
-    "datasets>=3.6.0",
-    "kaleido>=0.2.1",
-    "matplotlib>=3.10.3",
     "nltk>=3.9.1",
-    "numpy>=2.2.6",
-    "plotly>=6.2.0",
-    "rouge-score>=0.1.2",
-    "scikit-learn>=1.7.0",
-    "seaborn>=0.13.2",
-    "sentence-transformers>=5.0.0",
-    "spacy>=3.8.7",
-    "textstat>=0.7.12",
     "wordcloud>=1.9.4",
 ]
 

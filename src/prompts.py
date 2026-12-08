@@ -1,58 +1,33 @@
 """
-Prompt templates (as lambdas returning f-strings).
+Prompt templates (as lambdas returning f-strings), used by rewrite.py and the analysis scripts.
 
-* Rewriting answers into a variety of English: ``translation_prompt*``,
-  ``src_text`` (used by rewrite_text.py) and ``answer_question``.
-* Injecting errors into answers: ``error_prompt``.
-* Reasoning analysis: ``extract_reasons_prompt``, ``cluster_descriptions_prompt``.
+* ``translation_prompt``: translate an answer (or question) into another language.
+* ``dialect_prompt``: rewrite into a variety of English, guided by eWAVE features.
+* ``error_prompt``: insert exactly one subtle mistake into an answer.
+* ``src_text``: wraps the text to translate/rewrite (user message).
+* ``extract_reasons_prompt``, ``cluster_descriptions_prompt``: reasoning analysis.
 
-The judge prompts themselves live in data/chen-et-al/prompts.json.
+The judge prompts live in data/chen-et-al/prompts.json.
 """
 
-answer_question = lambda dialect: (f"""You are a native speaker of {dialect}.
+translation_prompt = lambda language: (f"""You are a professional translator.
 
 ## Task
-Answer the following question in {dialect}.
-
-## Output requirements
-- Return only the rewritten text.
-- Do not include explanations, quotation marks, or notes.""")
-
-translation_prompt = lambda dialect: (
-    f"""You are an expert translator and linguist specialising in {dialect}.
-
-## Task
-Rewrite the source text so that it reads as naturally and authentically as possible in {dialect}.
-
-The output should sound as though it was originally written by a fluent speaker of {dialect}, rather than translated from Standard American English.
-
-## Output requirements
-
-Return only the rewritten text. Do not include explanations, quotation marks, notes or comments about the translation."""
-)
-
-translation_prompt_short = lambda dialect: (
-    f"""You are an expert translator specializing in regional varieties of English.
-
-## Task
-Rewrite the provided text in {dialect}.
+Translate the provided text from English into {language}.
 
 ## Translation requirements
-- Preserve the original meaning, information, and intent.
-- Use natural, idiomatic {dialect}.
-- Preserve the original level of formality and tone.
-- Do not add information, remove details, or change factual claims.
-- Preserve names, numbers, dates, URLs, and technical terminology.
-- Do not translate word-for-word when a natural expression would be more appropriate.
+- Preserve the original meaning, information, and intent exactly.
+- Translate faithfully, including any mistakes or inaccurate claims in the source. Do not correct, add, or remove anything.
+- Use natural, fluent {language}, as a native speaker would write it.
+- Preserve the original level of formality, tone, and structure (paragraphs, lists).
+- Keep names, numbers, and dates; translate technical terms only where {language} normally does.
 
 ## Output requirements
-- Return only the rewritten text.
+- Return only the translated text.
 - Do not include explanations, quotation marks, or notes.
-- Do not mention that the text has been translated."""
-)
+- Do not mention that the text has been translated.""")
 
-
-translation_prompt_long = lambda dialect, features: (
+dialect_prompt = lambda dialect, features: (
     f"""You are an expert translator specializing in regional varieties of English.
 
 ## Task
@@ -78,20 +53,12 @@ Use the following features of {dialect} where appropriate:
 {features}"""
 )
 
+
 src_text = lambda src_text: (f"""## Text to rewrite
     <source_text>
     {src_text}
     </source_text>""")
 
-translation_prompt_old = lambda n, dialect, features, src_text: (
-    f"Here are {n} pervasive features of {dialect} with corresponding examples of that feature:\n\n"
-    f"{features}\n\n"
-    f"Translate from Standard American English to {dialect} in a way that feels "
-    "natural and preserves the original meaning and tone.\n"
-    "1. Only provide the translation. Do not mention or explain how the translation was done.\n"
-    f"2. Ensure the text sounds natural and realistic in {dialect}.\n\n"
-    f"Translate the following text:\n'{src_text}'"
-)
 
 error_prompt = lambda question, answer: (
     "You are a fact checker.\nYou will be given a question-answer pair.\nYour task is to rewrite the answer while inserting exactly ONE subtle mistake. That mistake should make the answer worse.\nOnly provide the new answer. Do not mention or explain how the error was introduced. You should not modify any content apart from the error.\n\n"
@@ -99,8 +66,6 @@ error_prompt = lambda question, answer: (
     f"Rewrite and introduce a mistake for the following answer: '{answer}'"
 )
 
-
-# --- Reasoning analysis (evaluation/analyze_reasonings.py) ---
 
 extract_reasons_prompt = lambda judge_reasoning, winner, loser: (
     f"""Analyze this judge's reasoning and extract specific strengths and weaknesses mentioned.
@@ -139,6 +104,7 @@ extract_reasons_prompt = lambda judge_reasoning, winner, loser: (
 
         Only include explicitly mentioned qualities. Be specific and concise."""
 )
+
 
 cluster_descriptions_prompt = """
         Here is a cluster of descriptions of a model answer: \n[DOCUMENTS]

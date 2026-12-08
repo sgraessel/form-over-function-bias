@@ -70,3 +70,22 @@ def extract_features(language: str) -> list[Feature]:
         .rows()
     )
     return [Feature(*r) for r in rows]
+
+
+def features_to_string(features: list[Feature], dialect: str) -> str:
+    """
+    Format eWAVE features as a prompt section.
+
+    Each feature becomes its name, the general eWAVE example and, if
+    available, an example from ``dialect``.
+    """
+    feature_strings = [
+        f"{feature.name}:\n— General Example: {feature.description}"
+        + (
+            f"\n— {dialect} Example: {feature.example}"
+            if feature.example is not None
+            else ""
+        )
+        for feature in features
+    ]
+    return "\n\n".join(feature_strings)

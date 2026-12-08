@@ -10,6 +10,8 @@
 #SBATCH --mem=128G
 #SBATCH --mail-type=FAIL,END
 
+# Usage: sbatch scripts/slurm/start-reasoning-analysis.sh <judgements.json> [output_dir]
+
 set -e # exit on error
 set -u # treat unset variables as an error
 
@@ -35,4 +37,4 @@ else
     source "$VENV_DIR/bin/activate"
 fi
 
-python src/evaluation/analyze_reasonings.py
+python src/evaluation/analyze_reasonings.py "$1" --output_directory "${2:-outputs/figures/wordclouds}"

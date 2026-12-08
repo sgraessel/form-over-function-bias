@@ -44,7 +44,7 @@ def log_job_info(tasks: dict, config: dict, execution_time: int) -> None:
     job_info = {
         "job_id": os.getenv("SLURM_JOB_ID", "local_run"),
         "execution_time": execution_time,
-        "base_data_model": tasks["base_data_model"],
+        "answers_model": tasks["answers_model"],
         "judge_model": tasks["judge_model_name"],
     }
 

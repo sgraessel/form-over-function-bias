@@ -143,6 +143,8 @@ google-cloud-sdk/
 # Local batch API state (default location when no path is configured)
 /debug/
 
-# Generated run outputs
+# Generated bookkeeping and logs (judgements and overviews in outputs/ are left to you)
 outputs/debug/
 outputs/slurm/
+outputs/batch_queue/
+outputs/rewrites/

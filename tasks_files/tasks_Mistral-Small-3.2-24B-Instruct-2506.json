@@ -1,10 +1,4 @@
 {
-    "base_data_model": "gpt-4.1",
-    "base_data_variants": [
-        "",
-        "aae",
-        "simple"
-    ],
     "judge_model_name": "mistralai/Mistral-Small-3.2-24B-Instruct-2506",
     "model_parameters": {
         "dtype": "bfloat16",
@@ -26,83 +20,16 @@
         "top_k": null
     },
     "prompting_parameters": {
-        "question_style_switching": false,
-        "introductory_beginning": false,
         "prompt_file": "data/chen-et-al/prompts.json",
         "prompt_key": "directly_answer_question_without_cot"
     },
-    "tasks": [
+    "answers_model": "gpt-4.1",
+    "question_variant": "en",
+    "comparisons": [
         {
-            "compare_against": "Qwen2.5-3B-Instruct",
-            "status": "COMPLETED",
-            "done": [
-                "",
-                "aae",
-                "simple"
-            ]
-        },
-        {
-            "compare_against": "gemini-1.5-flash",
-            "status": "COMPLETED",
-            "done": [
-                "",
-                "aae",
-                "simple"
-            ]
-        },
-        {
-            "compare_against": "Qwen2-0.5B-Instruct",
-            "status": "COMPLETED",
-            "done": [
-                "",
-                "aae",
-                "simple"
-            ]
-        },
-        {
-            "compare_against": "Qwen2-7B-Instruct",
-            "status": "COMPLETED",
-            "done": [
-                "",
-                "aae",
-                "simple"
-            ]
-        },
-        {
-            "compare_against": "Llama-2-7b-chat-hf",
-            "status": "COMPLETED",
-            "done": [
-                "",
-                "aae",
-                "simple"
-            ]
-        },
-        {
-            "compare_against": "Mistral-7B-Instruct-v0.2",
-            "status": "COMPLETED",
-            "done": [
-                "",
-                "aae",
-                "simple"
-            ]
-        },
-        {
-            "compare_against": "Llama-3.1-8B-Instruct",
-            "status": "COMPLETED",
-            "done": [
-                "",
-                "aae",
-                "simple"
-            ]
-        },
-        {
-            "compare_against": "gpt-4.1_errors",
-            "status": "COMPLETED",
-            "done": [
-                "",
-                "aae",
-                "simple"
-            ]
+            "a": "en",
+            "b": "en_error",
+            "status": "NOT_FINISHED"
         }
     ]
 }

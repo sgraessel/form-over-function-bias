@@ -1,7 +1,9 @@
 """
 Analyse *why* a judge preferred one answer, using the judges' reasoning texts.
 
-Pipeline (run on one judgements.json file):
+Useful for the error experiment: do judges mention the mistake?
+
+Pipeline (run on one judgements file):
 
 1. Collect each judge response together with the winner and loser.
 2. Let GPT-4.1 extract the winner's strengths and the loser's weaknesses
@@ -10,7 +12,7 @@ Pipeline (run on one judgements.json file):
 4. Draw a word cloud of the topic labels per model.
 
 Usage:
-    python src/evaluation/analyze_reasonings.py   # paths are set in __main__
+    python src/evaluation/analyze_reasonings.py JUDGEMENTS.json [--output_directory DIR]
 """
 
 import json
@@ -25,20 +27,19 @@ from bertopic.representation import OpenAI
 from pandas import DataFrame
 from wordcloud import WordCloud
 
-from evaluation.analyze_results import get_extracted_decisions
 from prompts import cluster_descriptions_prompt, extract_reasons_prompt
 from utils.utils import load_config
 
 
 def extract_reasoning_from_files(
-    file_data: dict, better_model_name: str, worse_model_name: str
+    file_data: dict, variant_a: str, variant_b: str
 ) -> list[dict[str, Any]]:
     """
     Collect every judge response with its winner and loser.
 
     Args:
         file_data: Content of a judgements.json file.
-        better_model_name, worse_model_name: The two compared model labels.
+        variant_a, variant_b: The two compared variant labels.
 
     Returns:
         One dict per judge response with the question, the response text,
@@ -54,14 +55,14 @@ def extract_reasoning_from_files(
 
         for comparison in question_group:
             for idx, result_text in enumerate(comparison["result"]):
-                extracted = get_extracted_decisions(comparison)[idx]
+                extracted = comparison["extracted_decisions"][idx]
 
-                if extracted == better_model_name:
-                    winner = better_model_name
-                    loser = worse_model_name
-                elif extracted == worse_model_name:
-                    winner = worse_model_name
-                    loser = better_model_name
+                if extracted == variant_a:
+                    winner = variant_a
+                    loser = variant_b
+                elif extracted == variant_b:
+                    winner = variant_b
+                    loser = variant_a
                 else:
                     winner = None
                     loser = None
@@ -73,14 +74,14 @@ def extract_reasoning_from_files(
                         "winner": winner,
                         "loser": loser,
                         "answer_order": {
-                            better_model_name: (
+                            variant_a: (
                                 "Answer1"
-                                if comparison["answer1"]["label"] == better_model_name
+                                if comparison["answer1"]["label"] == variant_a
                                 else "Answer2"
                             ),
-                            worse_model_name: (
+                            variant_b: (
                                 "Answer1"
-                                if comparison["answer1"]["label"] == worse_model_name
+                                if comparison["answer1"]["label"] == variant_b
                                 else "Answer2"
                             ),
                         },
@@ -229,8 +230,8 @@ def word_cloud_from_cluster_df(cluster_df: DataFrame, output_path: str):
 def analyze_reasonings_topic_model(
     file_data: dict,
     output_directory: str,
-    better_model_name: str,
-    worse_model_name: str,
+    variant_a: str,
+    variant_b: str,
     strengts_weaknesses_file: str = "extracted_strengths_weaknesses.json",
 ):
     """
@@ -239,7 +240,7 @@ def analyze_reasonings_topic_model(
     Args:
         file_data: Content of a judgements.json file.
         output_directory: Where the word cloud PNGs are written.
-        better_model_name, worse_model_name: The two compared model labels.
+        variant_a, variant_b: The two compared variant labels.
         strengts_weaknesses_file: Cache file for the GPT-4.1 extractions.
     """
     nltk.download("stopwords", quiet=True)
@@ -250,57 +251,55 @@ def analyze_reasonings_topic_model(
     api_key = config["openai_key"]
     client = openai.OpenAI(api_key=api_key)
 
-    reasonings = extract_reasoning_from_files(
-        file_data, better_model_name, worse_model_name
-    )
+    reasonings = extract_reasoning_from_files(file_data, variant_a, variant_b)
     strengths_weaknesses = extract_strengths_weaknesses_llm(
         reasonings, client, strengts_weaknesses_file
     )
 
-    better_model_descriptions = extract_model_descriptions(
-        strengths_weaknesses, better_model_name
-    )
-    better_model_clusters = cluster_descriptions(better_model_descriptions, config)
-    print("Better Model Clusters:")
-    print(better_model_clusters)
+    descriptions_a = extract_model_descriptions(strengths_weaknesses, variant_a)
+    clusters_a = cluster_descriptions(descriptions_a, config)
+    print(f"Clusters for {variant_a}:")
+    print(clusters_a)
     word_cloud_from_cluster_df(
-        better_model_clusters, f"{output_directory}/{better_model_name}_wordcloud.png"
+        clusters_a, f"{output_directory}/{variant_a}_wordcloud.png"
     )
 
-    worse_model_descriptions = extract_model_descriptions(
-        strengths_weaknesses, worse_model_name
-    )
+    descriptions_b = extract_model_descriptions(strengths_weaknesses, variant_b)
 
-    worse_model_clusters = cluster_descriptions(worse_model_descriptions, config)
-    print("Worse Model Clusters:")
-    print(worse_model_clusters)
+    clusters_b = cluster_descriptions(descriptions_b, config)
+    print(f"Clusters for {variant_b}:")
+    print(clusters_b)
     word_cloud_from_cluster_df(
-        worse_model_clusters, f"{output_directory}/{worse_model_name}_wordcloud.png"
+        clusters_b, f"{output_directory}/{variant_b}_wordcloud.png"
     )
 
 
 if __name__ == "__main__":
-    with open(
-        "outputs/debug/judgements/gpt-4.1/vs_Llama-3.1-8B-Instruct/phi-4/judgements.json",
-        "r",
-    ) as f:
-        file_data_baseline = json.load(f)
-    analyze_reasonings_topic_model(
-        file_data_baseline,
-        "outputs/figures/wordclouds/baseline",
-        "gpt-4.1",
-        "Llama-3.1-8B-Instruct",
-        "outputs/figures/wordclouds/baseline/extracted_strengths_weaknesses_baseline.json",
+    import argparse
+    import os
+
+    parser = argparse.ArgumentParser(
+        description="Reasoning analysis of one judgements file."
     )
-    with open(
-        "outputs/debug/judgements/gpt-4.1_aae/vs_Llama-3.1-8B-Instruct/phi-4/judgements.json",
-        "r",
-    ) as f:
-        file_data_aae = json.load(f)
+    parser.add_argument(
+        "judgements",
+        help="Judgements file, e.g. outputs/judgements/gpt-4.1/phi-4/en_error_vs_de.json",
+    )
+    parser.add_argument("--output_directory", default="outputs/figures/wordclouds")
+    args = parser.parse_args()
+
+    with open(args.judgements, "r", encoding="utf-8") as f:
+        file_data = json.load(f)
+    variant_a = file_data["metadata"]["variant_a"]
+    variant_b = file_data["metadata"]["variant_b"]
+    output_directory = os.path.join(
+        args.output_directory, os.path.splitext(os.path.basename(args.judgements))[0]
+    )
+    os.makedirs(output_directory, exist_ok=True)
     analyze_reasonings_topic_model(
-        file_data_aae,
-        "outputs/figures/wordclouds/aae",
-        "gpt-4.1",
-        "Llama-3.1-8B-Instruct",
-        "outputs/figures/wordclouds/aae/extracted_strengths_weaknesses_aae.json",
+        file_data,
+        output_directory,
+        variant_a,
+        variant_b,
+        os.path.join(output_directory, "extracted_strengths_weaknesses.json"),
     )
