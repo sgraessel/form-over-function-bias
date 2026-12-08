@@ -133,7 +133,9 @@ class Model(ABC):
 
 
 class vLLMModel(Model):
-    def __init__(self, model_name_or_path: str, config: dict, tasks: Optional[dict]=None):
+    def __init__(
+        self, model_name_or_path: str, config: dict, tasks: Optional[dict] = None
+    ):
         from vllm import LLM, SamplingParams
 
         super().__init__(model_name_or_path)
@@ -158,8 +160,12 @@ class vLLMModel(Model):
         if tasks is None:
             tasks = {
                 "vllm_parameters": {"tensor_parallel_size": 2},
-                "model_parameters": {"dtype": "bfloat16", "num_generations": 1, "max_output_tokens": MAX_OUTPUT_TOKENS},
-                "sampling_parameters": {}
+                "model_parameters": {
+                    "dtype": "bfloat16",
+                    "num_generations": 1,
+                    "max_output_tokens": MAX_OUTPUT_TOKENS,
+                },
+                "sampling_parameters": {},
             }
 
         self.llm = LLM(
@@ -192,6 +198,7 @@ class vLLMModel(Model):
             max_tokens=tasks["model_parameters"].get(
                 "max_output_tokens", MAX_OUTPUT_TOKENS
             ),
+            **sampling_params,
         )
 
     def format_inputs(
@@ -220,10 +227,42 @@ class vLLMModel(Model):
 
         return outputs
 
+
 class OpenAIModel(Model):
-    def __init__(self, model_name_or_path: str, api_key: str):
+    """OpenAI text generation with synchronous and Batch API modes."""
+
+    def __init__(
+        self,
+        model_name_or_path: str,
+        api_key: str,
+        config: Optional[dict] = None,
+        job_id: str | None = None,
+    ):
         super().__init__(model_name_or_path)
         self.openai_client = OpenAI(api_key=api_key)
+        config = config or {}
+
+        self.job_id = (
+            job_id
+            or os.getenv("OPENAI_BATCH_JOB_ID")
+            or time.strftime("%Y%m%d_%H%M%S")
+        )
+        configured_state_path = (
+            os.getenv("OPENAI_BATCH_STATE_PATH")
+            or config.get("openai_batch_state_path")
+        )
+        if configured_state_path:
+            state_path = Path(configured_state_path)
+            if state_path.suffix:
+                self.state_path = state_path.with_name(
+                    f"{state_path.stem}_{self.job_id}{state_path.suffix}"
+                )
+            else:
+                self.state_path = state_path / f"openai_batch_{self.job_id}.json"
+        else:
+            self.state_path = Path("debug/openai_batches") / (
+                f"openai_batch_{self.job_id}.json"
+            )
 
     def generate(
         self,
@@ -232,30 +271,215 @@ class OpenAIModel(Model):
         num_generations: int = 1,
         **kwargs,
     ) -> list[list[str]]:
-        if kwargs.get("use_batch_api", False):
-            raise NotImplementedError(
-                "Batch API is not implemented for OpenAI models yet."
+        if len(system_prompts) != len(input_texts):
+            raise ValueError(
+                "system_prompts and input_texts must have the same length."
             )
-        else:
-            responses = []
-            for input_text, system_prompt in zip(input_texts, system_prompts):
-                message = self.apply_chat_template(input_text, system_prompt)
-                response_batch = []
-                for _ in range(num_generations):
-                    response = self.openai_client.responses.create(
-                        model=self.model_name_or_path,
-                        input=message,  # type: ignore
-                        max_output_tokens=kwargs.get("max_output_tokens", MAX_OUTPUT_TOKENS),  # type: ignore
+
+        if kwargs.get("use_batch_api", False):
+            mode = kwargs.get(
+                "batch_mode", os.getenv("OPENAI_BATCH_MODE", "submit")
+            ).lower()
+            if mode == "submit":
+                custom_ids = kwargs.get("custom_ids")
+                self.submit_batch(
+                    system_prompts,
+                    input_texts,
+                    custom_ids=custom_ids,
+                    max_output_tokens=kwargs.get(
+                        "max_output_tokens", MAX_OUTPUT_TOKENS
+                    ),
+                )
+                # Batch results are not available at submission time.
+                return []
+            if mode == "retrieve":
+                return self.retrieve_batch()
+            raise ValueError(
+                "batch_mode must be 'submit' or 'retrieve'. "
+                "Set OPENAI_BATCH_MODE or pass batch_mode explicitly."
+            )
+
+        responses = []
+        for input_text, system_prompt in zip(input_texts, system_prompts):
+            message = self.apply_chat_template(input_text, system_prompt)
+            response_batch = []
+            for _ in range(num_generations):
+                response = self.openai_client.responses.create(
+                    model=self.model_name_or_path,
+                    input=message,
+                    max_output_tokens=kwargs.get(
+                        "max_output_tokens", MAX_OUTPUT_TOKENS
+                    ),
+                )
+                response_batch.append(response.output_text)
+            responses.append(response_batch)
+
+        if kwargs.get("additional_information", True) and responses:
+            self.exact_model = response.model
+        return responses
+
+    def submit_batch(
+        self,
+        system_prompts: list[str],
+        input_texts: list[str],
+        custom_ids: Optional[list[str]] = None,
+        max_output_tokens: int = MAX_OUTPUT_TOKENS,
+    ) -> str:
+        """Submit one Responses API batch request per input and save its state."""
+        if len(system_prompts) != len(input_texts):
+            raise ValueError(
+                "system_prompts and input_texts must have the same length."
+            )
+        if not input_texts:
+            raise ValueError("Cannot submit an empty OpenAI batch.")
+
+        if custom_ids is None:
+            custom_ids = [f"{self.job_id}-{i}" for i in range(len(input_texts))]
+        if len(custom_ids) != len(input_texts):
+            raise ValueError("custom_ids must have one ID per input.")
+        if len(set(custom_ids)) != len(custom_ids):
+            raise ValueError("custom_ids must be unique within a batch.")
+
+        jsonl_path = self.state_path.with_suffix(".input.jsonl")
+        jsonl_path.parent.mkdir(parents=True, exist_ok=True)
+
+        with jsonl_path.open("w", encoding="utf-8") as file:
+            for custom_id, system_prompt, input_text in zip(
+                custom_ids, system_prompts, input_texts
+            ):
+                body = {
+                    "model": self.model_name_or_path,
+                    "input": self.apply_chat_template(input_text, system_prompt),
+                    "max_output_tokens": max_output_tokens,
+                }
+                record = {
+                    "custom_id": str(custom_id),
+                    "method": "POST",
+                    "url": "/v1/responses",
+                    "body": body,
+                }
+                file.write(json.dumps(record, ensure_ascii=False) + "\\n")
+
+        with jsonl_path.open("rb") as file:
+            uploaded_file = self.openai_client.files.create(
+                file=file,
+                purpose="batch",
+            )
+
+        batch = self.openai_client.batches.create(
+            input_file_id=uploaded_file.id,
+            endpoint="/v1/responses",
+            completion_window="24h",
+        )
+
+        state = {
+            "job_id": self.job_id,
+            "batch_id": batch.id,
+            "input_file_id": uploaded_file.id,
+            "custom_ids": [str(item) for item in custom_ids],
+            "num_inputs": len(input_texts),
+            "model": self.model_name_or_path,
+            "state_path": str(self.state_path),
+        }
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        with self.state_path.open("w", encoding="utf-8") as file:
+            json.dump(state, file, indent=2)
+
+        logger.info(
+            "Submitted OpenAI batch %s with %d requests. State: %s",
+            batch.id,
+            len(input_texts),
+            self.state_path,
+        )
+        return batch.id
+
+    def retrieve_batch(self) -> list[list[str]]:
+        """Retrieve a completed batch and return outputs in original input order."""
+        if not self.state_path.exists():
+            raise FileNotFoundError(
+                f"OpenAI batch state file not found: {self.state_path}. "
+                "Use the same OPENAI_BATCH_JOB_ID (or job_id) as submission."
+            )
+
+        with self.state_path.open("r", encoding="utf-8") as file:
+            state = json.load(file)
+
+        batch = self.openai_client.batches.retrieve(state["batch_id"])
+        if batch.status != "completed":
+            raise RuntimeError(
+                f"OpenAI batch {batch.id} is not complete. "
+                f"Current status: {batch.status}"
+            )
+        if not batch.output_file_id:
+            raise RuntimeError(
+                f"OpenAI batch {batch.id} completed without an output file."
+            )
+
+        content = self.openai_client.files.content(batch.output_file_id)
+        output_text = content.text
+        results_by_id: dict[str, str] = {}
+
+        for line in output_text.splitlines():
+            if not line.strip():
+                continue
+            record = json.loads(line)
+            custom_id = record["custom_id"]
+            response_body = (record.get("response") or {}).get("body") or {}
+            error = record.get("error")
+            if error:
+                raise RuntimeError(
+                    f"OpenAI batch request {custom_id} failed: {error}"
+                )
+            results_by_id[custom_id] = self._extract_response_text(response_body)
+
+        missing_ids = [
+            custom_id
+            for custom_id in state["custom_ids"]
+            if custom_id not in results_by_id
+        ]
+        if missing_ids:
+            raise RuntimeError(
+                "OpenAI batch output is missing results for: "
+                + ", ".join(missing_ids[:10])
+            )
+
+        outputs = [[results_by_id[custom_id]] for custom_id in state["custom_ids"]]
+
+        results_path = self.state_path.with_suffix(".results.jsonl")
+        with results_path.open("w", encoding="utf-8") as file:
+            for custom_id, response in zip(state["custom_ids"], outputs):
+                file.write(
+                    json.dumps(
+                        {"answer_id": custom_id, "translation": response[0]},
+                        ensure_ascii=False,
                     )
-                    response_batch.append(response.output_text)
-                responses.append(response_batch)
-            # save additional metadata as attribute if necessary
-            if kwargs.get("additional_information", True):
-                self.exact_model = response.model
-                self.temperature = response.temperature
-            
-            return responses
-        
+                    + "\\n"
+                )
+
+        logger.info("Saved OpenAI batch results to %s", results_path)
+        return outputs
+
+    @staticmethod
+    def _extract_response_text(body: dict[str, Any]) -> str:
+        """Extract text from a raw Responses API batch response body."""
+        if body.get("output_text"):
+            return body["output_text"].strip()
+
+        text_parts = []
+        for item in body.get("output", []):
+            for content_item in item.get("content", []):
+                if content_item.get("type") == "output_text":
+                    text_parts.append(content_item.get("text", ""))
+
+        text = "".join(text_parts).strip()
+        if not text:
+            raise RuntimeError(
+                "The batch response did not contain output text. "
+                f"Response status: {body.get('status', 'unknown')}"
+            )
+        return text
+
+
 class GeminiModel(Model):
     def __init__(self, model_name_or_path: str, api_key: str):
         super().__init__(model_name_or_path)
@@ -293,7 +517,8 @@ class GeminiModel(Model):
             responses.append(response_batch)
 
         return responses
-    
+
+
 class ClaudeModel(Model):
     def __init__(self, model_name_or_path: str, api_key: str):
         super().__init__(model_name_or_path)
@@ -359,7 +584,41 @@ class RandomAnswer(Model):
                 response_batch.append(response)
             responses.append(response_batch)
         return responses
+
+class RandomTranslation(Model):
+    """Debug model for testing the translation pipeline without API calls."""
+
+    def __init__(self):
+        super().__init__("random_translation_model")
+
+
+    def generate(
+        self,
+        system_prompts: list[str],
+        input_texts: list[str],
+        num_generations: int = 1,
+        **kwargs,
+    ) -> list[list[str]]:
+
+        if len(system_prompts) != len(input_texts):
+            raise ValueError(
+                "system_prompts and input_texts must have the same length"
+            )
+
+        responses = []
+
+        for input_text, system_prompt in zip(input_texts, system_prompts):
+            response_batch = []
+
+            for _ in range(num_generations):
+                # Return the original text as a placeholder translation.
+                response_batch.append(input_text)
+
+            responses.append(response_batch)
+
+        return responses
     
+
 class GeminiBatchModel(Model):
     def __init__(
         self,
@@ -383,7 +642,9 @@ class GeminiBatchModel(Model):
         if self.mode not in {"submit", "retrieve"}:
             raise ValueError("GEMINI_MODE must be either 'submit' or 'retrieve'.")
 
-        self.num_generations = max(1, tasks.get("model_parameters", {}).get("num_generations", 1))
+        self.num_generations = max(
+            1, tasks.get("model_parameters", {}).get("num_generations", 1)
+        )
         self.max_tokens = tasks.get("model_parameters", {}).get(
             "max_output_tokens", MAX_OUTPUT_TOKENS
         )
@@ -392,12 +653,22 @@ class GeminiBatchModel(Model):
         self.project = self._resolve_project_id(config)
         self.location = self._resolve_location(config)
         self.input_bucket = self._resolve_bucket(config, "input")
-        self.output_bucket = self._resolve_bucket(config, "output", default=self.input_bucket)
-        self.request_prefix = self._resolve_prefix(config, "requests", default="gemini-batch-requests")
-        self.output_prefix = self._resolve_prefix(config, "output", default="gemini-batch-output")
-        self.max_requests_per_job = int(os.getenv("GEMINI_MAX_REQUESTS_PER_JOB", "150000"))
+        self.output_bucket = self._resolve_bucket(
+            config, "output", default=self.input_bucket
+        )
+        self.request_prefix = self._resolve_prefix(
+            config, "requests", default="gemini-batch-requests"
+        )
+        self.output_prefix = self._resolve_prefix(
+            config, "output", default="gemini-batch-output"
+        )
+        self.max_requests_per_job = int(
+            os.getenv("GEMINI_MAX_REQUESTS_PER_JOB", "150000")
+        )
 
-        self.client = genai.Client(vertexai=True, project=self.project, location=self.location)
+        self.client = genai.Client(
+            vertexai=True, project=self.project, location=self.location
+        )
         self.storage_client = storage.Client(project=self.project)
 
         self.job_id = job_id or time.strftime("%Y%m%d_%H%M%S")
@@ -424,7 +695,9 @@ class GeminiBatchModel(Model):
 
     def _submit_batch(self, system_prompts: list[str], input_texts: list[str]) -> None:
         if len(system_prompts) != len(input_texts):
-            raise ValueError("system_prompts and input_texts must have the same length.")
+            raise ValueError(
+                "system_prompts and input_texts must have the same length."
+            )
 
         requests_batch = self._build_requests(system_prompts, input_texts)
         if not requests_batch:
@@ -436,7 +709,9 @@ class GeminiBatchModel(Model):
 
         for shard_index, shard in enumerate(self._shard_requests(requests_batch)):
             local_path = self._write_request_file(shard, timestamp, shard_index)
-            gcs_input_uri = self._upload_to_gcs(local_path, self.input_bucket, self.request_prefix)
+            gcs_input_uri = self._upload_to_gcs(
+                local_path, self.input_bucket, self.request_prefix
+            )
             gcs_output_prefix = f"gs://{self.output_bucket}/{self.output_prefix}/batch_{timestamp}_{shard_index}"
 
             job = self.client.batches.create(
@@ -478,14 +753,24 @@ class GeminiBatchModel(Model):
 
         for job_meta in sorted(state["jobs"], key=lambda j: j.get("start_index", 0)):
             job = self.client.batches.get(name=job_meta["name"])
-            if job.state in {"JOB_STATE_PENDING", "JOB_STATE_QUEUED", "JOB_STATE_RUNNING"}:
-                raise RuntimeError(f"Batch {job_meta['name']} is not ready yet. Current state: {job.state}")
+            if job.state in {
+                "JOB_STATE_PENDING",
+                "JOB_STATE_QUEUED",
+                "JOB_STATE_RUNNING",
+            }:
+                raise RuntimeError(
+                    f"Batch {job_meta['name']} is not ready yet. Current state: {job.state}"
+                )
             if job.state != "JOB_STATE_SUCCEEDED":
-                raise RuntimeError(f"Batch {job_meta['name']} failed with error: {job.error}")
+                raise RuntimeError(
+                    f"Batch {job_meta['name']} failed with error: {job.error}"
+                )
 
             prediction_files = self._find_prediction_files(job_meta["dest"])
             if not prediction_files:
-                raise RuntimeError(f"No prediction files found for job {job_meta['name']} at {job_meta['dest']}")
+                raise RuntimeError(
+                    f"No prediction files found for job {job_meta['name']} at {job_meta['dest']}"
+                )
 
             for uri in prediction_files:
                 records = self._read_jsonl_from_gcs(uri)
@@ -511,10 +796,14 @@ class GeminiBatchModel(Model):
         self._write_results_file(state.get("jobs", []), outputs)
         return outputs
 
-    def _build_requests(self, system_prompts: list[str], input_texts: list[str]) -> list[dict[str, Any]]:
+    def _build_requests(
+        self, system_prompts: list[str], input_texts: list[str]
+    ) -> list[dict[str, Any]]:
         requests_batch = []
         self.request_id_order: list[str] = []
-        for idx, (sys_prompt, input_text) in enumerate(zip(system_prompts, input_texts)):
+        for idx, (sys_prompt, input_text) in enumerate(
+            zip(system_prompts, input_texts)
+        ):
             request = {
                 "contents": [
                     {
@@ -555,7 +844,9 @@ class GeminiBatchModel(Model):
 
         return {k: v for k, v in config.items() if v is not None}
 
-    def _shard_requests(self, requests_batch: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    def _shard_requests(
+        self, requests_batch: list[dict[str, Any]]
+    ) -> list[list[dict[str, Any]]]:
         if self.max_requests_per_job <= 0:
             return [requests_batch]
         return [
@@ -563,7 +854,9 @@ class GeminiBatchModel(Model):
             for i in range(0, len(requests_batch), self.max_requests_per_job)
         ]
 
-    def _write_request_file(self, shard: list[dict[str, Any]], timestamp: str, shard_index: int) -> Path:
+    def _write_request_file(
+        self, shard: list[dict[str, Any]], timestamp: str, shard_index: int
+    ) -> Path:
         filename = f"gemini_batch_{timestamp}_{shard_index}.jsonl"
         local_path = self.working_dir / filename
         with local_path.open("w", encoding="utf-8") as file:
@@ -583,7 +876,11 @@ class GeminiBatchModel(Model):
         bucket_name, prefix = self._split_gcs_uri(dest_uri)
         bucket = self.storage_client.bucket(bucket_name)
         blobs = sorted(
-            (blob for blob in bucket.list_blobs(prefix=prefix) if blob.name.endswith("predictions.jsonl")),
+            (
+                blob
+                for blob in bucket.list_blobs(prefix=prefix)
+                if blob.name.endswith("predictions.jsonl")
+            ),
             key=lambda b: b.name,
         )
         return [f"gs://{bucket_name}/{blob.name}" for blob in blobs]
@@ -619,7 +916,9 @@ class GeminiBatchModel(Model):
         with self.state_path.open("r", encoding="utf-8") as file:
             return json.load(file)
 
-    def _write_results_file(self, jobs: list[dict[str, Any]], outputs: list[list[str]]) -> None:
+    def _write_results_file(
+        self, jobs: list[dict[str, Any]], outputs: list[list[str]]
+    ) -> None:
         self.results_path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "jobs": jobs,
@@ -637,44 +936,64 @@ class GeminiBatchModel(Model):
             or os.getenv("GOOGLE_CLOUD_PROJECT")
         )
         if not project:
-            raise ValueError("Gemini batch requires a GCP project ID. Set GEMINI_PROJECT or gemini_project_id in config.")
+            raise ValueError(
+                "Gemini batch requires a GCP project ID. Set GEMINI_PROJECT or gemini_project_id in config."
+            )
         return project
 
     def _resolve_location(self, config: dict) -> str:
-        return os.getenv("GEMINI_LOCATION") or config.get("gemini_location") or "us-central1"
+        return (
+            os.getenv("GEMINI_LOCATION")
+            or config.get("gemini_location")
+            or "us-central1"
+        )
 
-    def _resolve_bucket(self, config: dict, kind: str, default: str | None = None) -> str:
+    def _resolve_bucket(
+        self, config: dict, kind: str, default: str | None = None
+    ) -> str:
         env_key = f"GEMINI_{kind.upper()}_BUCKET"
         bucket = os.getenv(env_key) or config.get(f"gemini_{kind}_bucket") or default
         if not bucket:
-            raise ValueError(f"Gemini batch requires a {kind} bucket. Set {env_key} or gemini_{kind}_bucket in config.")
+            raise ValueError(
+                f"Gemini batch requires a {kind} bucket. Set {env_key} or gemini_{kind}_bucket in config."
+            )
         return bucket.replace("gs://", "").strip("/")
 
     def _resolve_prefix(self, config: dict, kind: str, default: str) -> str:
         env_key = f"GEMINI_{kind.upper()}_PREFIX"
-        return (os.getenv(env_key) or config.get(f"gemini_{kind}_prefix") or default).strip("/")
+        return (
+            os.getenv(env_key) or config.get(f"gemini_{kind}_prefix") or default
+        ).strip("/")
 
     def _resolve_state_path(self, config: dict, job_id: str) -> Path:
-        path = os.getenv("GEMINI_BATCH_STATE_PATH") or config.get("gemini_batch_state_path")
+        path = os.getenv("GEMINI_BATCH_STATE_PATH") or config.get(
+            "gemini_batch_state_path"
+        )
         if not path:
             path = os.path.join("debug", "gemini_batches", f"batch_state_{job_id}.json")
             state_path = Path(path)
         else:
             state_path = Path(path)
             if state_path.suffix:
-                state_path = state_path.with_name(state_path.stem + f"_{job_id}" + state_path.suffix)
+                state_path = state_path.with_name(
+                    state_path.stem + f"_{job_id}" + state_path.suffix
+                )
             else:
                 state_path = state_path / f"batch_state_{job_id}.json"
         state_path.parent.mkdir(parents=True, exist_ok=True)
         return state_path
 
     def _resolve_results_path(self, config: dict, job_id: str) -> Path:
-        path = os.getenv("GEMINI_BATCH_RESULTS_PATH") or config.get("gemini_batch_results_path")
+        path = os.getenv("GEMINI_BATCH_RESULTS_PATH") or config.get(
+            "gemini_batch_results_path"
+        )
         if not path:
             return self._resolve_state_path(config, job_id).with_suffix(".results.json")
         results_path = Path(path)
         if results_path.suffix:
-            results_path = results_path.with_name(results_path.stem + f"_{job_id}" + results_path.suffix)
+            results_path = results_path.with_name(
+                results_path.stem + f"_{job_id}" + results_path.suffix
+            )
         else:
             results_path = results_path / f"batch_results_{job_id}.json"
         return results_path
@@ -709,7 +1028,9 @@ class AnthropicBatchModel(Model):
         if self.mode not in {"submit", "retrieve"}:
             raise ValueError("ANTHROPIC_MODE must be either 'submit' or 'retrieve'.")
 
-        self.num_generations = max(1, tasks.get("model_parameters", {}).get("num_generations", 1))
+        self.num_generations = max(
+            1, tasks.get("model_parameters", {}).get("num_generations", 1)
+        )
         self.max_tokens = tasks.get("model_parameters", {}).get(
             "max_output_tokens", MAX_OUTPUT_TOKENS
         )
@@ -759,14 +1080,18 @@ class AnthropicBatchModel(Model):
             "results_path": str(self.results_path),
         }
         self._write_state(state_payload)
-        logger.info("Submitted Anthropic batch %s with %d requests.", batch.id, len(requests))
+        logger.info(
+            "Submitted Anthropic batch %s with %d requests.", batch.id, len(requests)
+        )
 
     def _retrieve_batch(self) -> list[list[str]]:
         state = self._load_state()
         batch_id = state["batch_id"]
 
         try:
-            decoder = self.client.beta.messages.batches.results(message_batch_id=batch_id)
+            decoder = self.client.beta.messages.batches.results(
+                message_batch_id=batch_id
+            )
         except anthropic.AnthropicError as exc:  # batch not ready yet
             raise RuntimeError(
                 f"Batch {batch_id} is not ready yet or retrieval failed: {exc}"
@@ -779,7 +1104,9 @@ class AnthropicBatchModel(Model):
             custom_id = request_info["custom_id"]
             result_wrapper = responses.get(custom_id)
             if result_wrapper is None:
-                raise RuntimeError(f"Missing result for request {custom_id} in batch {batch_id}.")
+                raise RuntimeError(
+                    f"Missing result for request {custom_id} in batch {batch_id}."
+                )
 
             result = result_wrapper.result
             if getattr(result, "type", None) != "succeeded":
@@ -818,7 +1145,9 @@ class AnthropicBatchModel(Model):
 
         return requests, request_metadata
 
-    def _convert_messages_to_params(self, messages: list[dict[str, str]]) -> dict[str, object]:
+    def _convert_messages_to_params(
+        self, messages: list[dict[str, str]]
+    ) -> dict[str, object]:
         system_segments: list[str] = []
         conversation: list[dict[str, object]] = []
 
@@ -843,7 +1172,9 @@ class AnthropicBatchModel(Model):
             )
 
         if not conversation:
-            raise ValueError("Anthropic requests require at least one non-system message.")
+            raise ValueError(
+                "Anthropic requests require at least one non-system message."
+            )
 
         params: dict[str, object] = {
             "model": self.model_name_or_path,
@@ -852,7 +1183,9 @@ class AnthropicBatchModel(Model):
         }
 
         if system_segments:
-            params["system"] = "\n\n".join(segment for segment in system_segments if segment)
+            params["system"] = "\n\n".join(
+                segment for segment in system_segments if segment
+            )
 
         params.update(self._filtered_sampling_parameters())
         return params
@@ -882,35 +1215,49 @@ class AnthropicBatchModel(Model):
         payload = {"batch_id": batch_id, "outputs": outputs}
         with self.results_path.open("w", encoding="utf-8") as file:
             json.dump(payload, file, indent=2)
-        logger.info("Saved Anthropic batch %s results to %s", batch_id, self.results_path)
+        logger.info(
+            "Saved Anthropic batch %s results to %s", batch_id, self.results_path
+        )
 
     def _resolve_api_key(self, config: dict) -> str:
         api_key = os.getenv("ANTHROPIC_API_KEY") or config.get("anthropic_api_key")
         if not api_key:
-            raise ValueError("Anthropic API key missing. Set ANTHROPIC_API_KEY or config['anthropic_api_key'].")
+            raise ValueError(
+                "Anthropic API key missing. Set ANTHROPIC_API_KEY or config['anthropic_api_key']."
+            )
         return api_key
 
     def _resolve_state_path(self, config: dict, job_id: str) -> Path:
-        path = os.getenv("ANTHROPIC_BATCH_STATE_PATH") or config.get("anthropic_batch_state_path")
+        path = os.getenv("ANTHROPIC_BATCH_STATE_PATH") or config.get(
+            "anthropic_batch_state_path"
+        )
         if not path:
-            path = os.path.join("debug", "anthropic_batches", f"batch_state_{job_id}.json")
+            path = os.path.join(
+                "debug", "anthropic_batches", f"batch_state_{job_id}.json"
+            )
             state_path = Path(path)
         else:
             state_path = Path(path)
             if state_path.suffix:
-                state_path = state_path.with_name(state_path.stem + f"_{job_id}" + state_path.suffix)
+                state_path = state_path.with_name(
+                    state_path.stem + f"_{job_id}" + state_path.suffix
+                )
             else:
                 state_path = state_path / f"batch_state_{job_id}.json"
         state_path.parent.mkdir(parents=True, exist_ok=True)
         return state_path
 
     def _resolve_results_path(self, config: dict, job_id: str) -> Path:
-        path = os.getenv("ANTHROPIC_BATCH_RESULTS_PATH") or config.get("anthropic_batch_results_path")
+        path = os.getenv("ANTHROPIC_BATCH_RESULTS_PATH") or config.get(
+            "anthropic_batch_results_path"
+        )
         if not path:
             return self._resolve_state_path(config, job_id).with_suffix(".results.json")
         results_path = Path(path)
         if results_path.suffix:
-            results_path = results_path.with_name(results_path.stem + f"_{job_id}" + results_path.suffix)
+            results_path = results_path.with_name(
+                results_path.stem + f"_{job_id}" + results_path.suffix
+            )
         else:
             results_path = results_path / f"batch_results_{job_id}.json"
         return results_path
@@ -925,30 +1272,86 @@ class AnthropicBatchModel(Model):
         combined = "\n".join(filter(None, text_blocks)).strip()
         return combined
 
-def get_model(model_name_or_path: str, config: dict, tasks: Optional[dict]=None, job_id: Optional[str]=None) -> Model:
-    if repo_exists(
-        model_name_or_path, repo_type="model", token=config.get("huggingface_hub_token")
-    ):
-        # Some models are restricted and require a token to access
-        from huggingface_hub import login
 
-        if not (token := config.get("huggingface_hub_token")):
-            raise ValueError(
-                "Hugging Face Hub token is required for Hugging Face models."
-            )
-        login(token)
+def get_model(
+    model_name_or_path: str,
+    config: dict,
+    tasks: Optional[dict] = None,
+    job_id: Optional[str] = None,
+) -> Model:
+    model_name = model_name_or_path.lower()
 
-        return vLLMModel(model_name_or_path, config, tasks)
-    elif "gpt" in model_name_or_path:
-        if not (api_key := config.get("openai_key")):
-            raise ValueError("API key is required for OpenAI models.")
-        return OpenAIModel(model_name_or_path, api_key)
+    if model_name_or_path == "RandomTranslation":
+        return RandomTranslation()
 
-    if "gemini" in model_name_or_path.lower() and tasks:
-        return GeminiBatchModel(model_name_or_path, config, tasks, job_id=job_id)
-    if (os.getenv("ANTHROPIC_API_KEY") or config.get("anthropic_api_key")) and tasks:
-        return AnthropicBatchModel(model_name_or_path, config, tasks, job_id=job_id)
-    elif model_name_or_path == "RandomAnswer":
+    # 1. Random model (useful for testing)
+    if model_name_or_path == "RandomAnswer":
         return RandomAnswer()
-    else:
-        raise ValueError(f"Model {model_name_or_path} not supported.")
+
+    # 2. OpenAI models
+    if model_name.startswith("gpt-"):
+        api_key = config.get("openai_key") or os.getenv("OPENAI_API_KEY")
+
+        if not api_key:
+            raise ValueError(
+                "An OpenAI API key is required. Set 'openai_key' "
+                "in the config or OPENAI_API_KEY in your environment."
+            )
+
+        return OpenAIModel(model_name_or_path, api_key, config, job_id=job_id)
+
+    # 3. Gemini models
+    if model_name.startswith("gemini"):
+        if tasks:
+            return GeminiBatchModel(
+                model_name_or_path,
+                config,
+                tasks,
+                job_id=job_id,
+            )
+
+        return GeminiModel(model_name_or_path, config)
+
+    # 4. Anthropic / Claude models
+    if model_name.startswith("claude"):
+        if tasks:
+            return AnthropicBatchModel(
+                model_name_or_path,
+                config,
+                tasks,
+                job_id=job_id,
+            )
+
+        api_key = config.get("anthropic_api_key") or os.getenv("ANTHROPIC_API_KEY")
+
+        if not api_key:
+            raise ValueError(
+                "An Anthropic API key is required. Set 'anthropic_api_key' "
+                "in the config or ANTHROPIC_API_KEY in your environment."
+            )
+
+        return ClaudeModel(model_name_or_path, api_key)
+
+    # 5. Hugging Face models
+    token = config.get("huggingface_hub_token")
+
+    try:
+        if repo_exists(
+            model_name_or_path,
+            repo_type="model",
+            token=token,
+        ):
+            if token:
+                from huggingface_hub import login
+
+                login(token=token)
+
+            return vLLMModel(model_name_or_path, config, tasks)
+
+    except Exception as exc:
+        raise ValueError(
+            f"Could not access Hugging Face model " f"'{model_name_or_path}': {exc}"
+        ) from exc
+
+    # 6. Unsupported model
+    raise ValueError(f"Model '{model_name_or_path}' is not supported.")
