@@ -1,12 +1,15 @@
 """
-Print how many (task, variant) judge runs are done across all meta tasks.
+Print how many comparisons are completed, per judge and in total.
 
 Usage:
     python src/utils/tasks/count_remaining_tasks.py [--meta_tasks_file PATH]
+
+Covers the tasks files listed in the meta tasks file plus every other
+tasks_files/tasks_*.json (e.g. the API judges).
 """
 
-import json
-import os
+import glob
+from collections import Counter
 
 from utils.tasks.task_queue import load_tasks_file
 from utils.utils import parse_args
@@ -14,27 +17,24 @@ from utils.utils import parse_args
 if __name__ == "__main__":
     args = parse_args()
     meta_tasks = load_tasks_file(args.meta_tasks_file)
+    paths = [
+        info["path"] for key, info in meta_tasks.items() if not key.startswith("_")
+    ]
+    paths += [
+        p
+        for p in sorted(glob.glob("tasks_files/tasks_*.json"))
+        if p not in paths and not p.endswith("tasks_template.json")
+    ]
 
-    tbd = 0
-    done = 0
-    for meta_task_id, meta_task_info in meta_tasks.items():
-        if meta_task_id.startswith("_"):
-            continue  # skip comments
+    total = Counter()
+    for path in paths:
+        tasks = load_tasks_file(path)
+        counts = Counter(c["status"] for c in tasks["comparisons"])
+        total.update(counts)
+        print(f"{tasks['judge_model_name']:<50} {dict(counts)}")
 
-        standard_tasks_filepath = meta_task_info["path"]
-        if not os.path.exists(standard_tasks_filepath):
-            print(
-                f"Standard tasks file does not exist: {standard_tasks_filepath}. Skipping."
-            )
-            continue
-
-        with open(standard_tasks_filepath, "r") as f:
-            standard_tasks = json.load(f)
-
-        for task in standard_tasks["tasks"]:
-            done += len(task["done"])
-            tbd += len(standard_tasks["base_data_variants"]) - len(task["done"])
-
-    total = done + tbd
-    percentage = (done / total) * 100 if total else 100.0
-    print(f"Tasks done: {done}/{total} ({percentage:.2f}%)")
+    n = sum(total.values())
+    done = total["COMPLETED"]
+    print(
+        f"\nCompleted: {done}/{n} ({(done / n * 100) if n else 100:.1f}%), {dict(total)}"
+    )

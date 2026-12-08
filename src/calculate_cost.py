@@ -1,10 +1,14 @@
 """
-This script calculates the cost of using Claude to generate answers.
-As reference it uses an already existing set of inputs and outputs.
-This is because you cannot infer the length of the output by the instruction alone,
-as the model might generate different lengths of output even if prompted not to do so.
-In the future, this script should be extended to also calculate the cost of generating the inputs,
-translation to aae and it should support different models.
+Estimate what running a judge through the Anthropic API would cost.
+
+Token counts are taken from an existing judgements file of the same
+comparison (e.g. produced by a local judge), because output lengths cannot be
+predicted from the prompt alone. Prices (USD per 1M tokens) are read from
+model-prices.json in the repository root, e.g.
+``{"claude-haiku-4-5-20251001": {"input": 1.0, "output": 5.0}}``.
+
+Usage:
+    python src/calculate_cost.py JUDGEMENTS.json --models claude-haiku-4-5-20251001 [--batch]
 """
 
 import json
@@ -140,14 +144,29 @@ def calculate_cost(
 
 
 if __name__ == "__main__":
-    with open(
-        "data/judgements/GPT4.1-vs-Llama3.1-8B/Mistral-7B-Instruct-v0.2/merged_data.json",
-        "r",
-    ) as f:
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        description="Estimate judge API costs from an existing judgements file."
+    )
+    parser.add_argument(
+        "judgements",
+        help="A judgements file of the same comparison, e.g. from a local judge",
+    )
+    parser.add_argument("--models", nargs="+", default=["claude-haiku-4-5-20251001"])
+    parser.add_argument(
+        "--prompt_style", default="directly_answer_question_without_cot"
+    )
+    parser.add_argument(
+        "--batch", action="store_true", help="Apply the batch API discount"
+    )
+    args = parser.parse_args()
+
+    with open(args.judgements, "r") as f:
         inputs = json.load(f)
     calculate_cost(
         inputs=inputs,
-        prompt_style="directly_answer_question_without_cot",
-        models=["claude-3-5-haiku-latest", "claude-sonnet-4-20250514"],
-        batch=False,
+        prompt_style=args.prompt_style,
+        models=args.models,
+        batch=args.batch,
     )

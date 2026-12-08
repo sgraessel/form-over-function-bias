@@ -2,11 +2,7 @@
 
 import pytest
 
-from main import (
-    create_position_bias_mitigation_dict,
-    map_judge_decisions_to_labels,
-    prepare_judgement_inputs,
-)
+from main import map_judge_decisions_to_labels, prepare_judgement_inputs
 from model import RandomAnswer
 
 
@@ -34,33 +30,42 @@ def test_extract_decision(model, text, expected):
 def test_random_answer_produces_parsable_verdicts(model):
     responses = model.generate(["sys"] * 5, ["input"] * 5, num_generations=3)
     decisions = model.get_response_data(responses)["extracted_decisions"]
-    assert len(decisions) == 5
     assert all(d in {"answer1", "answer2", "tie"} for row in decisions for d in row)
 
 
-def test_map_judge_decisions_to_labels():
-    answer_dict = create_position_bias_mitigation_dict("a", "b", "weak", "strong")
-    decisions = [["answer1", "answer2", "tie", None]]
-    labels = map_judge_decisions_to_labels(decisions, 0, answer_dict["model2-first"])
-    assert labels == ["strong", "weak", "TIE", "Unknown"]
+def records(answers: dict[str, str], question: str = "Q?") -> dict:
+    return {
+        qid: {"question_id": qid, "question": question, "answer": a}
+        for qid, a in answers.items()
+    }
 
 
-def test_prepare_judgement_inputs_uses_both_answer_orders():
-    item_1 = {"question": "Q?", "answers": {"answer1": {"answer": "weak answer"}}}
-    item_2 = {"question": "Q?", "answers": {"answer1": {"answer": "strong answer"}}}
+def test_prepare_judgement_inputs_uses_both_orders_and_question_variant():
     inputs = prepare_judgement_inputs(
-        [item_1],
-        [item_2],
-        "weak",
-        "strong",
-        "",
-        "aae",
+        records({"q1": "english", "q2": "only in en"}),
+        records({"q1": "deutsch"}, question="Frage?"),
+        records({"q1": "english", "q2": "x"}, question="Question?"),
+        "en",
+        "de",
         "{question}|{answer1}|{answer2}",
-        question_style_switching=False,
-        introductory_beginning=False,
     )
+    # q2 is missing in "de" and skipped
     assert [i.input_text for i in inputs] == [
-        "Q?|weak answer|strong answer",
-        "Q?|strong answer|weak answer",
+        "Question?|english|deutsch",
+        "Question?|deutsch|english",
     ]
-    assert [i.answer_position for i in inputs] == ["model1-first", "model2-first"]
+    assert [i.answer_order for i in inputs] == ["a-first", "b-first"]
+
+
+def test_map_judge_decisions_to_labels():
+    inputs = prepare_judgement_inputs(
+        records({"q1": "en"}),
+        records({"q1": "de"}),
+        records({"q1": "en"}),
+        "en",
+        "de",
+        "{answer1}",
+    )
+    b_first = inputs[1]
+    labels = map_judge_decisions_to_labels(["answer1", "answer2", "tie", None], b_first)
+    assert labels == ["de", "en", "TIE", "Unknown"]

@@ -1,8 +1,9 @@
 #!/bin/bash
 set -euo pipefail
+# Usage: bash scripts/bash/claude-send.sh [tasks_file]
 
 echo "Time is $(date +"%H:%M %d-%m-%y") ($(date +%s))"
 
 export PYTHONPATH="$(pwd)/src:${PYTHONPATH:-}"
 export ANTHROPIC_MODE=submit
-python src/main.py --tasks_file closed_models_tasks_files/tasks_Claude_Haiku_4.5.json
+python src/main.py --tasks_file "${1:-tasks_files/tasks_claude-haiku-4-5-20251001.json}"

@@ -1,5 +1,5 @@
 """
-Model wrappers used as answer generators, rewriters and judges.
+Model wrappers used as rewriters (OpenAI) and judges.
 
 Every model implements :meth:`Model.generate`, which takes parallel lists of
 system prompts and user inputs and returns, for each input, a list of
@@ -10,7 +10,6 @@ wrapper from a model name:
 * ``gemini*``           -> :class:`GeminiBatchModel` (with tasks) or :class:`GeminiModel`
 * ``claude*``           -> :class:`AnthropicBatchModel` (with tasks) or :class:`ClaudeModel`
 * ``RandomAnswer``      -> :class:`RandomAnswer` (debug judge, no API/GPU needed)
-* ``RandomTranslation`` -> :class:`RandomTranslation` (debug rewriter)
 * anything else         -> :class:`vLLMModel` if it is a Hugging Face model repo
 
 Batch models are driven by environment variables (``ANTHROPIC_MODE`` /
@@ -513,7 +512,7 @@ class OpenAIModel(Model):
             for custom_id, response in zip(state["custom_ids"], outputs):
                 file.write(
                     json.dumps(
-                        {"answer_id": custom_id, "translation": response[0]},
+                        {"custom_id": custom_id, "response": response[0]},
                         ensure_ascii=False,
                     )
                     + "\n"
@@ -659,38 +658,6 @@ class RandomAnswer(Model):
             ]
             for _ in input_texts
         ]
-
-
-class RandomTranslation(Model):
-    """Debug model for testing the translation pipeline without API calls."""
-
-    def __init__(self):
-        """Create the debug rewriter."""
-        super().__init__("random_translation_model")
-
-    def generate(
-        self,
-        system_prompts: list[str],
-        input_texts: list[str],
-        num_generations: int = 1,
-        **kwargs,
-    ) -> list[list[str]]:
-        """Echo each input text back ``num_generations`` times."""
-        if len(system_prompts) != len(input_texts):
-            raise ValueError("system_prompts and input_texts must have the same length")
-
-        responses = []
-
-        for input_text, system_prompt in zip(input_texts, system_prompts):
-            response_batch = []
-
-            for _ in range(num_generations):
-                # Return the original text as a placeholder translation.
-                response_batch.append(input_text)
-
-            responses.append(response_batch)
-
-        return responses
 
 
 class GeminiBatchModel(Model):
@@ -1444,9 +1411,6 @@ def get_model(
         ValueError: If an API key is missing or the model is not supported.
     """
     model_name = model_name_or_path.lower()
-
-    if model_name_or_path == "RandomTranslation":
-        return RandomTranslation()
 
     # 1. Random model (useful for testing)
     if model_name_or_path == "RandomAnswer":

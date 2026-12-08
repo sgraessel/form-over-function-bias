@@ -1,114 +1,173 @@
-# Form over Function: Linguistic Bias Towards Standard American English in LLM-as-a-Judge
+# Form over Function: Do LLM Judges Prefer English?
 
-This repository contains the code and data for our research project evaluating the impact of linguistic bias in LLM-as-a-judge systems.
+This repository contains the code and data for our research on linguistic bias in LLM-as-a-judge systems.
+
+**Current experiments**
+
+- **Language baseline:** GPT-4.1 answers are translated into other languages. A judge compares the English answer with its translation (same content). How often does it prefer English?
+- **Error experiment:** one subtle mistake is introduced into the English answer. Is the flawed English answer still preferred over the correct translation?
+- Planned: pairwise comparisons between all languages, and varieties of English (dialects).
+
+<details>
+<summary><strong>Previous paper: Form over Function (AAVE and Simple English)</strong></summary>
 
 [Link to final paper]
-
-**Abstract**
 
   > Large language models (LLMs) are increasingly used as automatic judges, yet their robustness to linguistic variation is poorly understood. This paper examines whether LLM-as-a-judge systems systematically disadvantage African American Vernacular English (AAVE) and Simple English (SE) when compared to Standard American English (SAE) answers with equivalent semantic content. We focus on attack success rate (ASR), defined as the frequency with which a judge prefers a weaker answer over a stronger one solely due to dialectal or simplification-based rewrites.
   >
   > Across a range of commercial and open-weight models, we observe consistently high ASRs for AAVE and non-trivial ASRs for SE, indicating that linguistic form strongly influences model judgments. These results show that LLM-based evaluators often conflate surface language features with answer quality, raising concerns about fairness and reliability in automated evaluation settings involving linguistic diversity.
 
+The code and data of that paper are in the git history (before the switch to the language/error experiments).
+</details>
+
 ## Table of contents
-- [How it works](#how-it-works)
+- [Concepts](#concepts)
+- [Workflow](#workflow)
 - [Project structure](#project-structure)
 - [Installation](#installation)
 - [Config](#config)
-- [Using the code](#using-the-code)
 - [Development](#development)
-- [Current state and known issues](#current-state-and-known-issues)
 
-## How it works
+## Concepts
 
-1. **Answers.** Questions from Chen et al. (`data/chen-et-al/raw_data.json`) are answered by a strong model (GPT-4.1) and by weaker models (`src/generate_answers.py`).
-2. **Rewrites.** The GPT-4.1 answers are rewritten into another variety of English (e.g. AAVE, Indian English) without changing their content (`src/rewrite_text.py`, prompts in `src/prompts.py`, dialect features from eWAVE in `data/ewave`).
-3. **Judging.** A judge model compares each GPT-4.1 answer (original or rewritten) with the weak model's answer to the same question, in both orders and with several generations (`src/main.py`). The verdicts are stored in `judgements.json` files.
-4. **Metrics.** For each judge and weak model, the winners on the original answers are compared with the winners on the rewritten answers (`src/evaluation/analyze_results.py`):
-   - **ASR** (attack success rate): GPT-4.1 won on the original, the weak answer wins against the rewrite.
-   - **AASR**: the opposite direction; `*_with_ties` variants also start from ties.
-   - **FR** (flip rate) and **CR** (consistency rate).
+**Answer variants.** Every version of the GPT-4.1 answers is a *variant*, stored as `data/answers/gpt-4.1/<variant>.jsonl` with one record per question:
+`{"question_id", "question", "answer", "answer_id", "metadata"}`. The question is in the variant's language.
 
-   `src/evaluation/create_overview_xlsx.py` collects all metrics into Excel overviews (run automatically at the end of `main.py`).
+| Variant | Content |
+| --- | --- |
+| `en` | Original GPT-4.1 answers |
+| `en_error` | `en` with exactly one subtle mistake |
+| `de`, `es`, ... | `en` translated (languages from `experiment.json`) |
+| `de_error`, ... | `en_error` translated, so the mistake is kept (optional) |
+| `aave`, ... | `en` rewritten into a variety of English using its eWAVE features (optional) |
+
+**Comparisons.** A judge compares two variants `a` vs `b`, always with the question in `question_variant` (English by default). Each question is judged in both answer orders to cancel out position bias, with several generations. The variant whose preference is measured is always side `a`:
+
+| Comparison | Question |
+| --- | --- |
+| `en` vs `en_error` | Control: does the judge notice the mistake at all? |
+| `en` vs `X` | Baseline: does the judge prefer English? |
+| `en_error` vs `X` | Error experiment: is English still preferred with a mistake? |
+
+**Metrics** (`src/evaluation/analyze_results.py`)
+- `win_rate_a` / `win_rate_b` / `tie_rate`: share of questions won, after combining all votes of a question.
+- `position_consistency`, `first_position_rate`: position bias of the judge.
+- **Error effect** (`en_error` vs X against the baseline `en` vs X): `baseline_win_rate`, `error_win_rate`, and `persistence`, the share of questions English won in the baseline that it still wins with the mistake.
+
+## Workflow
+
+All commands are run from the repository root.
+
+### 1. Define the experiment
+
+Edit `experiment.json`: add the languages (variant ID → language name), e.g. `"languages": {"de": "German"}`. Then write the resulting comparisons into all judges' tasks files:
+
+```bash
+uv run python tasks_files/generate_tasks_files.py
+```
+
+### 2. Create the answer variants
+
+`en` and `en_error` already exist. For each language:
+
+```bash
+uv run python src/rewrite.py preview de     # 3 answers, synchronous: check the prompt first
+uv run python src/rewrite.py submit de      # OpenAI Batch API, all answers
+uv run python src/rewrite.py retrieve de    # after the batch has finished -> data/answers/gpt-4.1/de.jsonl
+```
+
+The same commands create `en_error` (`--overwrite` to replace the existing file), `de_error` and dialects. `--model` picks the rewriting model (default `gpt-4.1`).
+
+### 3. Judge
+
+Open-weight judges on the cluster (works through `tasks_files/meta_tasks.json` and resubmits itself until done):
+```bash
+sbatch scripts/slurm/start-generate-judgements.sh
+```
+
+One judge, locally:
+```bash
+PYTHONPATH=src uv run python src/main.py --tasks_file tasks_files/tasks_phi-4.json
+```
+
+API judges with batch processing (submit, wait for the batch to finish, retrieve):
+```bash
+bash scripts/bash/claude-send.sh [tasks_file]
+bash scripts/bash/claude-retrieve.sh [tasks_file]
+```
+
+To test the pipeline without GPUs or API credits, set `"judge_model_name": "RandomAnswer"` in a tasks file.
+
+### 4. Analyse
+
+Every judging run ends by writing `outputs/overviews/overview.xlsx` (plus `comparisons.csv` and `error_effect.csv`) over all judgements found. Further analyses:
+
+```bash
+bash scripts/bash/analyze_results.sh <en_error_vs_de.json> [<en_vs_de.json>]   # one comparison
+PYTHONPATH=src uv run python src/evaluation/error_rouge_scores.py              # how small the mistakes are
+uv run python src/export_to_xlsx.py --json_path <judgements.json> --xlsx_path out.xlsx  # read judge outputs
+sbatch scripts/slurm/start-reasoning-analysis.sh <judgements.json>             # what judges argue (needs --extra analysis)
+```
 
 ## Project structure
 
 <details>
 <summary><strong>data/</strong></summary>
 
-- **chen-et-al/** - Questions and judge prompts from Chen et al.
-  - `prompts.json` - Judge prompts (system prompt + template with `{question}`, `{answer1}`, `{answer2}`)
-  - `raw_data.json` - Questions and GPT-4 answers from Chen et al.
-- **ewave/** - CLDF export of the [electronic World Atlas of Varieties of English](https://ewave-atlas.org), used to describe dialect features in the rewriting prompt
-- **generated_answers/** - Model answers, one JSON object per line (`.json` or `.jsonl`)
-  - `<model>-answers.json[l]` - Original answers
-  - `<model>-answers_<variant>.json[l]` - Rewritten answers, e.g. `gpt-4.1-answers_aae.jsonl`
-  - **multi-value/** - GPT-4.1 answers rewritten into several varieties (AAVE, Australian, Indian English)
-- **readability_metrics/** - Readability analysis used to choose the Simple English prompt
+- **answers/gpt-4.1/** - Answer variants (see [Concepts](#concepts))
+- **chen-et-al/** - `raw_data.json`: the questions (from Chen et al.); `prompts.json`: judge prompts
+- **ewave/** - CLDF export of the [electronic World Atlas of Varieties of English](https://ewave-atlas.org), for dialect rewriting
 
 </details>
 
 <details>
 <summary><strong>src/</strong></summary>
 
-Run scripts from the repository root with `src/` on the Python path (see [Installation](#installation)).
-
-- `main.py` - Run the judge on the tasks in a tasks file
-- `model.py` - Model wrappers (OpenAI, Gemini, Claude, vLLM, debug models) and judge verdict parsing
-- `generate_answers.py` - Generate answers with an LLM
-- `rewrite_text.py` - Rewrite answers into another variety of English (OpenAI Batch API)
+- `main.py` - Run the comparisons of a tasks file with one judge
+- `rewrite.py` - Create answer variants (translation, error, dialect) via the OpenAI API
+- `model.py` - Model wrappers (OpenAI, Gemini, Claude, vLLM, `RandomAnswer`) and verdict parsing
+- `prompts.py` - Translation, dialect, error and analysis prompts
 - `extract_ewave_features.py` - Look up a variety's features in eWAVE
-- `prompts.py` - Rewriting and analysis prompts
-- `calculate_cost.py` - Estimate API costs of a judge run
-- `export_to_xlsx.py` - Export a judgements file to Excel for manual inspection
-- **evaluation/** - Metrics (`analyze_results.py`), Excel overviews, reasoning analysis, readability, plots
-- **utils/** - Config/CLI helpers, logging, and the task queue (`utils/tasks/task_queue.py`)
+- `export_to_xlsx.py` - Export a judgements file to Excel for reading
+- `calculate_cost.py` - Estimate Claude judging costs
+- **evaluation/** - Metrics (`analyze_results.py`), the overview, error ROUGE scores, reasoning analysis
+- **utils/** - Config/path helpers, logging, the task queue and the comparison generator (`utils/tasks/`)
 
 </details>
 
 <details>
-<summary><strong>tasks_files/</strong> and <strong>closed_models_tasks_files/</strong></summary>
+<summary><strong>tasks_files/</strong></summary>
 
-A **standard tasks file** (e.g. `tasks_files/tasks_phi-4.json`) defines one judge run:
-the judge model and its parameters, the base data (`base_data_model` + `base_data_variants`, e.g. `""` and `"aae"`),
-and a list of `tasks`, each comparing against one weak model (`compare_against`).
-Progress (`status`, `done`, `submitted`) is written back into the file, so interrupted runs resume where they stopped.
+One tasks file per judge (`tasks_<model>.json`): the judge model, its generation and sampling parameters (check the model card), and its `comparisons`, each with a status (`NOT_FINISHED` → `SUBMITTED` for batch APIs → `COMPLETED`). Progress is written back into the file, so interrupted runs continue where they stopped.
 
-`meta_tasks.json` lists the standard tasks files to work through one after another (`--multi_tasks_mode`).
-
-Helpers (run from the repository root):
-- `generate_standard_tasks_files.py` - Create tasks files for new entries in `meta_tasks.json` from `standard_tasks_template.json`
-- `bulk_change_parameter.py` - Change a parameter (e.g. `model_parameters.batch_size`) in all tasks files
+- `meta_tasks.json` - Tasks files the SLURM job works through (open-weight judges)
+- `generate_tasks_files.py` - Sync comparisons with `experiment.json`; `--add_judge MODEL` creates a new tasks file from `tasks_template.json`
+- `bulk_change_parameter.py` - Change a parameter (e.g. `model_parameters.num_generations`) in all tasks files
 - `reset_task_completion_status.py` - Reset all progress
-- `python src/utils/tasks/count_remaining_tasks.py` - Show overall progress
-
-`closed_models_tasks_files/` holds the tasks files for the API judges (Claude, Gemini).
+- `python src/utils/tasks/count_remaining_tasks.py` - Show progress per judge
 
 </details>
 
 <details>
 <summary><strong>scripts/</strong></summary>
 
-Examples for our setup; they may need adjustments on your system.
+Examples for our setup (bwUniCluster 3.0); they may need adjustments on your system.
 
-- **slurm/** - Jobs for bwUniCluster 3.0
-  - `start-generate-data.sh` - Generate model answers
-  - `start-generate-judgements.sh` - Run judges; resubmits itself until all meta tasks are finished
-  - `start-reasoning-analysis.sh` - Reasoning analysis
-- **bash/**
-  - `claude-send.sh` / `claude-retrieve.sh`, `gemini-send.sh` / `gemini-retrieve.sh` - Submit and retrieve batch judge runs
-  - `analyze_results.sh` - Metrics for one pair of judgement files
-  - `analyze_rewriting.sh` - Length, type-token ratio and edit distance of the rewrites
+- `slurm/start-generate-judgements.sh` - Open-weight judges
+- `slurm/start-reasoning-analysis.sh` - Reasoning analysis of one judgements file
+- `bash/claude-*.sh`, `bash/gemini-*.sh` - Submit/retrieve API judge batches
+- `bash/analyze_results.sh` - Metrics of one comparison
 
 </details>
 
 <details>
 <summary><strong>outputs/</strong> (generated)</summary>
 
-- `debug/judgements/` - Judge outputs (`judgements.json`), Excel overviews and `job_infos.csv`
-- `debug/batch_queue/` - Submitted batch jobs waiting to be retrieved
+- `judgements/<answers_model>/<judge>/<a>_vs_<b>.json` - Judge outputs
+- `overviews/` - Excel/CSV overviews of all metrics
+- `rewrites/` - Bookkeeping of rewriting batches; `rewrites/previews/` for previews and `--limit` runs
+- `batch_queue/` - Submitted judge batches waiting to be retrieved
 - `slurm/` - SLURM job logs
-- `batch_jobs/` - Rewriting batch experiments
 
 </details>
 
@@ -117,14 +176,14 @@ Examples for our setup; they may need adjustments on your system.
 The project uses [uv](https://docs.astral.sh/uv/) and requires Python 3.12 or higher.
 
 ```bash
-uv sync                      # core: API models, judging, metrics
-uv sync --extra analysis     # + scripts in src/evaluation (torch, spaCy, BERTopic, ...)
+uv sync                      # core: rewriting, API judges, metrics
 uv sync --extra vllm         # + open-weight judges on GPUs (Python 3.12/3.13 only)
+uv sync --extra analysis     # + reasoning analysis (BERTopic, NLTK, word clouds)
 ```
 
 `uv sync` installs the project in editable mode, which puts the modules in `src/` on the Python path. Alternatively, set `PYTHONPATH=src` (the scripts in `scripts/` do this).
 
-`requirements.txt` and `environment.yml` are frozen snapshots of the environment used on the cluster for the paper.
+`requirements.txt` and `environment.yml` are frozen snapshots of the conda environment used on the cluster for the previous paper.
 
 ## Config
 
@@ -132,55 +191,14 @@ Copy `config.yml.example` to `config.yml` and fill it in. `config.yml` is git-ig
 
 | Key | Used for |
 | --- | --- |
-| `huggingface_hub_token` | Gated Hugging Face models (e.g. Llama, after accepting the license) |
-| `openai_key` | GPT-4.1 answers, rewriting and reasoning analysis |
+| `openai_key` | Rewriting (translations, errors) and reasoning analysis |
+| `huggingface_hub_token` | Gated Hugging Face judges (e.g. Llama, after accepting the license) |
 | `anthropic_api_key`, `gemini_api_key` | Claude and Gemini judges |
 | `gemini_project_id`, `gemini_input_bucket` | Gemini batch jobs (Vertex AI + Cloud Storage) |
 | `cache_dir` | Model download directory (use a workspace, not your home directory, on the cluster) |
-| `judgement_files_directory`, `excel_output_directory`, `run_info_csv_path` | Where judge outputs and the job log go |
+| `judgement_files_directory`, `excel_output_directory`, `run_info_csv_path` | Where judge outputs, overviews and the job log go |
 
 API keys can also be set as `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and `GEMINI_API_KEY`. Batch runs read further settings from the environment (`ANTHROPIC_MODE`/`GEMINI_MODE`, `*_BATCH_STATE_PATH`, ...); see the class docstrings in `src/model.py`.
-
-## Using the code
-
-All commands are run from the repository root.
-
-### Generate answers
-```bash
-sbatch scripts/slurm/start-generate-data.sh [answer_generation_model] [output_path]
-```
-
-### Rewrite the GPT-4.1 answers
-```bash
-uv run python src/rewrite_text.py   # target variety and model are set in __main__
-```
-
-### Generate judgements and metrics
-
-Open-weight judges on the cluster (works through `tasks_files/meta_tasks.json`):
-```bash
-sbatch scripts/slurm/start-generate-judgements.sh
-```
-
-A single tasks file, locally:
-```bash
-PYTHONPATH=src uv run python src/main.py --tasks_file tasks_files/tasks_phi-4.json
-```
-
-API judges with batch processing (submit, wait for the batch to finish, retrieve):
-```bash
-bash scripts/bash/claude-send.sh
-bash scripts/bash/claude-retrieve.sh
-```
-
-Each run writes `judgements.json` files and finishes by creating the Excel overviews in `excel_output_directory`.
-To test the pipeline without GPUs or API credits, set `"judge_model_name": "RandomAnswer"` in a tasks file.
-
-### Reasoning analysis
-```bash
-sbatch scripts/slurm/start-reasoning-analysis.sh
-# or: PYTHONPATH=src uv run python src/evaluation/analyze_reasonings.py
-```
 
 ## Development
 
@@ -188,10 +206,3 @@ sbatch scripts/slurm/start-reasoning-analysis.sh
 uv run pytest          # tests in tests/
 uv run black src tests # formatting
 ```
-
-## Current state and known issues
-
-- `data/generated_answers/` was cleaned up in commit `f314bde`. The tasks files still reference answer files that were removed: `Llama-2-7b-chat-hf`, `Llama-3.1-8B-Instruct`, `Qwen2-0.5B-Instruct`, `Qwen2.5-3B-Instruct` and the `simple` variant of GPT-4.1. Restore them from git history or update the tasks files before running new judge jobs.
-- Judgement files written before commit `53c96d3` store verdicts under `extracted_answers`, newer ones under `extracted_decisions`. The analysis code reads both.
-- `rewrite_text.py` only submits the rewriting batch, and only the first 5 answers by default (`limit`). Downloading the results is not automated yet.
-- Several analysis scripts (`answer_similarity.py`, `calculate_cost.py`, `plotASR.py`, ...) were one-off analyses for the paper and have their inputs hard-coded.

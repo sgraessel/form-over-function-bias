@@ -1,31 +1,31 @@
 {
     "1": {
         "path": "tasks_files/tasks_Qwen3-Next-80B-A3B-Instruct.json",
-        "status": "FINISHED"
+        "status": "NOT_FINISHED"
     },
     "2": {
         "path": "tasks_files/tasks_Qwen3-4B-Instruct-2507.json",
-        "status": "FINISHED"
+        "status": "NOT_FINISHED"
     },
     "5": {
         "path": "tasks_files/tasks_Llama-3.3-70B-Instruct.json",
-        "status": "FINISHED"
+        "status": "NOT_FINISHED"
     },
     "6": {
         "path": "tasks_files/tasks_Llama-3.1-8B-Instruct.json",
-        "status": "FINISHED"
+        "status": "NOT_FINISHED"
     },
     "7": {
         "path": "tasks_files/tasks_Mistral-Small-3.2-24B-Instruct-2506.json",
-        "status": "FINISHED"
+        "status": "NOT_FINISHED"
     },
     "8": {
         "path": "tasks_files/tasks_phi-4.json",
-        "status": "FINISHED"
+        "status": "NOT_FINISHED"
     },
     "9": {
         "path": "tasks_files/tasks_Mistral-7B-Instruct-v0.3.json",
-        "status": "FINISHED"
+        "status": "NOT_FINISHED"
     },
     "_comment": [
         "meta-llama/Llama-3.1-8B",

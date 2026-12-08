@@ -1,0 +1,29 @@
+{
+    "judge_model_name": null,
+    "model_parameters": {
+        "dtype": "bfloat16",
+        "tokenizer_max_length": 4096,
+        "batch_size": 2,
+        "max_output_tokens": 1024,
+        "num_generations": 3
+    },
+    "vllm_parameters": {
+        "tensor_parallel_size": 2,
+        "_comment": "tensor_parallel_size should match the number of GPUs used."
+    },
+    "sampling_parameters": {
+        "_comment": "Please check the model parameters on the model card. These values have to be altered manually. If set to null, default values are used.",
+        "temperature": null,
+        "do_sample": null,
+        "top_p": null,
+        "min_p": null,
+        "top_k": null
+    },
+    "prompting_parameters": {
+        "prompt_file": "data/chen-et-al/prompts.json",
+        "prompt_key": "directly_answer_question_without_cot"
+    },
+    "answers_model": "gpt-4.1",
+    "question_variant": "en",
+    "comparisons": []
+}

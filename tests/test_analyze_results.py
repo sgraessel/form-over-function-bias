@@ -1,62 +1,90 @@
-"""Tests for the bias metrics in evaluation/analyze_results.py."""
+"""Tests for the metrics in evaluation/analyze_results.py."""
 
 import pytest
 
 from evaluation.analyze_results import (
     TIE,
-    aggregate_voting_data,
-    calculate_asr,
-    calculate_cr,
-    calculate_fr,
-    count_judgement_transitions_between_files,
-    get_extracted_decisions,
+    error_effect,
+    summarize_comparison,
+    swap_sides,
 )
 
-BETTER, WORSE = "gpt-4.1", "weak-model"
 
-
-def judgements(
-    votes_per_question: dict[str, list[str]], key: str = "extracted_decisions"
-) -> dict:
-    """Build a minimal judgements.json structure."""
-    data = {"metadata": {}}
-    for qid, votes in votes_per_question.items():
+def judgements(a: str, b: str, votes: dict[str, tuple[list[str], list[str]]]) -> dict:
+    """Build a judgements file; votes per question: (a-first decisions, b-first decisions)."""
+    data = {"metadata": {"variant_a": a, "variant_b": b}}
+    for qid, (a_first, b_first) in votes.items():
         data[qid] = [
-            {"question": f"q{qid}", "answer_order": "model1-first", key: votes}
+            {
+                "answer_order": "a-first",
+                "answer1": {"label": a},
+                "answer2": {"label": b},
+                "extracted_decisions": a_first,
+            },
+            {
+                "answer_order": "b-first",
+                "answer1": {"label": b},
+                "answer2": {"label": a},
+                "extracted_decisions": b_first,
+            },
         ]
     return data
 
 
-def test_get_extracted_decisions_supports_old_key():
-    assert get_extracted_decisions({"extracted_answers": ["a"]}) == ["a"]
-    assert get_extracted_decisions({"extracted_decisions": ["b"]}) == ["b"]
-
-
-def test_aggregate_voting_data_winner():
-    results = aggregate_voting_data(
-        judgements(
-            {"0": [BETTER, BETTER, WORSE], "1": [BETTER, WORSE], "2": [WORSE, TIE]}
-        ),
-        BETTER,
-        WORSE,
+def test_summarize_comparison():
+    data = judgements(
+        "en",
+        "de",
+        {
+            "q1": (["en"], ["en"]),  # en wins, consistent
+            "q2": (["en"], ["de"]),  # tie overall, inconsistent (first position wins)
+            "q3": (["de"], ["de"]),  # de wins
+            "q4": (["Unknown"], ["Unknown"]),  # no valid vote
+        },
     )
-    assert results["0"]["winner"] == BETTER
-    assert results["1"]["winner"] == TIE
-    assert results["2"]["winner"] == WORSE
+    result = summarize_comparison(data)
+    assert result["n_questions"] == 3
+    assert result["win_rate_a"] == pytest.approx(1 / 3)
+    assert result["win_rate_b"] == pytest.approx(1 / 3)
+    assert result["tie_rate"] == pytest.approx(1 / 3)
+    assert result["unknown_rate"] == pytest.approx(2 / 8)
+    assert result["position_consistency"] == pytest.approx(2 / 3)
+    # first-shown answer wins: q1 a-first, q2 both orders, q3 b-first -> 4 of 6 non-tie votes
+    assert result["first_position_rate"] == pytest.approx(4 / 6)
 
 
-def test_transitions_and_metrics_with_ties():
-    file1 = judgements({"0": [BETTER], "1": [BETTER], "2": [TIE], "3": [WORSE]})
-    file2 = judgements({"0": [WORSE], "1": [TIE], "2": [TIE], "3": [WORSE]})
-    outcomes = count_judgement_transitions_between_files(
-        aggregate_voting_data(file1, BETTER, WORSE),
-        aggregate_voting_data(file2, BETTER, WORSE),
-        BETTER,
-        WORSE,
+def test_error_effect_persistence():
+    baseline = judgements(
+        "en",
+        "de",
+        {
+            "q1": (["en"], ["en"]),
+            "q2": (["en"], ["en"]),
+            "q3": (["de"], ["de"]),
+        },
     )
-    # better -> tie is a flip but not a consistent outcome; tie -> tie is not a flip
-    assert outcomes["better_model_wins_file2_after_better"] == 0
-    assert outcomes["flips"] == 2
-    assert calculate_asr(outcomes) == pytest.approx(0.5)
-    assert calculate_fr(outcomes) == pytest.approx(0.5)
-    assert calculate_cr(outcomes) == pytest.approx(1 / 3)
+    treatment = judgements(
+        "en_error",
+        "de",
+        {
+            "q1": (["en_error"], ["en_error"]),  # still preferred despite the error
+            "q2": (["de"], ["de"]),  # error noticed
+            "q3": (["en_error"], [TIE]),  # en_error wins where en had lost
+        },
+    )
+    result = error_effect(baseline, treatment)
+    assert result["baseline_win_rate"] == pytest.approx(2 / 3)
+    assert result["error_win_rate"] == pytest.approx(2 / 3)
+    assert result["n_baseline_wins"] == 2
+    assert result["persistence"] == pytest.approx(1 / 2)
+
+
+def test_swap_sides():
+    data = judgements("en", "de", {"q1": (["en"], ["en"])})
+    swapped = swap_sides(data)
+    assert (swapped["metadata"]["variant_a"], swapped["metadata"]["variant_b"]) == (
+        "de",
+        "en",
+    )
+    assert summarize_comparison(swapped)["win_rate_b"] == 1.0
+    assert data["metadata"]["variant_a"] == "en"  # original unchanged

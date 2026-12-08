@@ -1,10 +1,10 @@
 """
-Export a judgements file (judgements.json, formerly merged_data.json) to XLSX
+Export a judgements file (e.g. outputs/judgements/gpt-4.1/phi-4/en_vs_de.json) to XLSX
 for manual inspection, one row per judge prompt with these columns:
-id  question	question_style	answer1	answer_style1	answer2	answer_style2	model_answer1	extracted_answer1	model_answer2	extracted_answer2	model_answer3	extracted_answer3
+id  question	answer_order	answer1	answer_style1	answer2	answer_style2	model_answer1	extracted_answer1	model_answer2	extracted_answer2	model_answer3	extracted_answer3
 
 Usage:
-    python src/export_to_xlsx.py --json_path judgements.json --xlsx_path out.xlsx
+    python src/export_to_xlsx.py --json_path en_vs_de.json --xlsx_path out.xlsx
 """
 
 import argparse
@@ -20,7 +20,7 @@ def export_merged_json_to_xlsx(
     columns=[
         "id",
         "question",
-        "question_style",
+        "answer_order",
         "answer1",
         "answer_style1",
         "answer2",
@@ -54,7 +54,7 @@ def export_merged_json_to_xlsx(
             row = {
                 "id": id_,
                 "question": entry.get("question", ""),
-                "question_style": entry.get("prompt_style", ""),
+                "answer_order": entry.get("answer_order", ""),
                 "answer1": entry.get("answer1", {}).get("text", ""),
                 "answer_style1": entry.get("answer1", {}).get("label", ""),
                 "answer2": entry.get("answer2", {}).get("text", ""),
@@ -73,10 +73,7 @@ def export_merged_json_to_xlsx(
                     row["model_answer2"] = entry["result"][1]
                 if len(entry["result"]) > 2:
                     row["model_answer3"] = entry["result"][2]
-            # "extracted_answers" is the key used by judgement files before commit 53c96d3
-            decisions = entry.get("extracted_decisions") or entry.get(
-                "extracted_answers"
-            )
+            decisions = entry.get("extracted_decisions")
             if decisions:
                 for i, ans in enumerate(decisions):
                     if i < 3:
@@ -91,7 +88,7 @@ def export_merged_json_to_xlsx(
 
     # Set column width for model_answer1, model_answer2, model_answer3
     for col_idx, col_name in enumerate(columns):
-        if col_name in ["question", "question_style", "answer_style1", "answer_style2"]:
+        if col_name in ["question", "answer_order", "answer_style1", "answer_style2"]:
             worksheet.set_column(col_idx, col_idx, 20)
         if col_name in ["answer1", "answer2"]:
             worksheet.set_column(col_idx, col_idx, 30)
@@ -114,9 +111,9 @@ def export_merged_json_to_xlsx(
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Convert merged_data.json to XLSX.")
+    parser = argparse.ArgumentParser(description="Convert a judgements file to XLSX.")
     parser.add_argument(
-        "--json_path", type=Path, help="Path to the merged_data.json file"
+        "--json_path", type=Path, help="Path to the judgements JSON file"
     )
     parser.add_argument("--xlsx_path", type=Path, help="Path to the output XLSX file")
     args = parser.parse_args()

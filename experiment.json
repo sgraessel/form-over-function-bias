@@ -1,0 +1,31 @@
+{
+    "_comment": [
+        "Defines the answer variants and which pairs of them are judged.",
+        "Each variant is a file data/answers/<answers_model>/<variant>.jsonl.",
+        "  source_variant: the original answers (English).",
+        "  error_suffix:   '<variant><error_suffix>' is <variant> with one introduced mistake, e.g. en_error.",
+        "  languages:      variant ID -> language name used in the translation prompt.",
+        "  dialects:       variant ID -> eWAVE variety name (rewritten with eWAVE features).",
+        "  error_translations: also create <language><error_suffix> by translating the English error answers.",
+        "  all_pairs:      judge every pair of non-error variants, not only English vs. the others.",
+        "  question_variant: the variant whose question wording the judge sees.",
+        "After editing, run: python tasks_files/generate_tasks_files.py"
+    ],
+    "answers_model": "gpt-4.1",
+    "source_variant": "en",
+    "error_suffix": "_error",
+    "question_variant": "en",
+    "languages": {},
+    "dialects": {},
+    "error_translations": false,
+    "all_pairs": false,
+    "_example_languages": {
+        "de": "German",
+        "es": "Spanish",
+        "zh": "Mandarin Chinese (Simplified)"
+    },
+    "_example_dialects": {
+        "aave": "Urban African American Vernacular English",
+        "indian": "Indian English"
+    }
+}

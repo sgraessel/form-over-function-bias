@@ -1,181 +1,139 @@
 """
-Create Excel overviews of all metrics for every experiment.
+Collect the metrics of all judgements files into one Excel overview.
 
-Finds each judgements.json of a rewritten variant (e.g. ``gpt-4.1_aae/...``)
-and its counterpart for the original answers (``gpt-4.1/...``), computes the
-metrics of evaluation/analyze_results.py for the pair, and writes
-``overview_<experiment>.xlsx`` with one sheet per metric: rows are judge
-models, columns the compared models, cells the metric plus V1/V2/Vties counts.
+Reads every ``<judgement_files_directory>/<answers_model>/<judge>/<a>_vs_<b>.json``
+and writes ``overview.xlsx`` (and the long tables as CSV) to the output directory:
 
-Called at the end of main.py; can also be run directly.
+* ``comparisons``: one row per judge and comparison with all metrics of
+  evaluation/analyze_results.summarize_comparison.
+* ``win_rate_a``: judges x comparisons, how often side ``a`` won.
+* ``error_effect``: one row per judge and error comparison (``X_error`` vs Y)
+  whose baseline (``X`` vs Y, or ``Y`` vs ``X`` with sides swapped) also
+  exists, see analyze_results.error_effect. The control ``X`` vs ``X_error``
+  is not an error comparison in this sense and only appears in the other sheets.
+
+Called at the end of main.py; can also be run directly:
+    python src/evaluation/create_overview_xlsx.py [judgement_dir] [output_dir]
 """
 
+import glob
 import logging
 import os
-from collections import defaultdict
-from typing import Dict, List, Tuple
+import sys
 
 import pandas as pd
 
 from evaluation.analyze_results import (
-    load_json_file,
-    run_analysis_on_judgements,
+    error_effect,
+    load_judgements,
+    summarize_comparison,
+    swap_sides,
 )
 
 logger = logging.getLogger(__name__)
 
-JUDGEMENTS_DIR = "data/judgements"
+
+def find_judgement_files(judgement_files_directory: str) -> list[str]:
+    """Return all judgements files below the directory (``*/*/*_vs_*.json``)."""
+    pattern = os.path.join(judgement_files_directory, "*", "*", "*_vs_*.json")
+    return sorted(glob.glob(pattern))
 
 
-def find_folder_pairs(
-    experiments: List[str] = ["aae", "simple"],
-    judgements_dir: str = JUDGEMENTS_DIR,
-) -> Dict[str, List[Tuple[str, str]]]:
+def collect_results(
+    judgement_files_directory: str, error_suffix: str = "_error"
+) -> tuple[pd.DataFrame, pd.DataFrame]:
     """
-    Pair each judge folder of a variant with the same judge folder of the original.
+    Compute the metrics of all judgements files.
 
     Returns:
-        Per experiment: a list of ``(variant_judge_dir, original_judge_dir)``.
+        ``(comparisons, error_effects)`` as long-format DataFrames.
     """
-    pairs = {experiment: [] for experiment in experiments}
+    comparison_rows, error_rows = [], []
+    loaded: dict[tuple[str, str, str, str], dict] = {}
 
-    # Get base folders (without experiment suffixes)
-    base_folders = [
-        f for f in os.listdir(judgements_dir) if not any(s in f for s in experiments)
-    ]
-
-    for base_folder in base_folders:
-        for experiment in experiments:
-            style_folder = f"{base_folder}_{experiment}"
-            experiment_path = os.path.join(judgements_dir, style_folder)
-            base_path = os.path.join(judgements_dir, base_folder)
-
-            if not os.path.exists(experiment_path):
-                continue
-
-            # Find matching subfolders and judge folders
-            for subfolder in os.listdir(experiment_path):
-                experiment_subfolder_path = os.path.join(experiment_path, subfolder)
-                base_subfolder_path = os.path.join(base_path, subfolder)
-
-                if not os.path.exists(base_subfolder_path):
-                    continue
-
-                for judge_folder in os.listdir(experiment_subfolder_path):
-                    experiment_judge_path = os.path.join(
-                        experiment_subfolder_path, judge_folder
-                    )
-                    base_judge_path = os.path.join(base_subfolder_path, judge_folder)
-
-                    if os.path.exists(base_judge_path):
-                        pairs[experiment].append(
-                            (experiment_judge_path, base_judge_path)
-                        )
-
-    return pairs
-
-
-def apply_formatting_to_worksheet(writer: pd.ExcelWriter, sheet_name: str) -> None:
-    """Apply formatting to the given worksheet."""
-    workbook = writer.book
-    worksheet = writer.sheets[sheet_name]
-    wrap_format = workbook.add_format(  # type: ignore
-        {"text_wrap": True, "align": "center", "valign": "vcenter"}
-    )
-
-    max_col = worksheet.dim_colmax + 1
-    for col_num in range(max_col + 1):
-        worksheet.set_column(col_num, col_num, 20, wrap_format)
-
-
-def process_pair_results(
-    pairs: List[Tuple[str, str]],
-    metric: str,
-    output_directory: str = "data/analysis_results",
-) -> Dict[str, Dict[str, str]]:
-    """Process analysis results for all folder pairs for a specific metric."""
-    results = defaultdict(dict)
-
-    for experiment_folder, base_folder in pairs:
-        filename = "judgements.json"
-        experiment_file = os.path.join(experiment_folder, filename)
-        base_file = os.path.join(base_folder, filename)
-
-        exp_file_exists = os.path.exists(experiment_file)
-        base_file_exists = os.path.exists(base_file)
-        if not (exp_file_exists and base_file_exists):
-            logger.info("Skipping pair - missing files: ")
-            if not exp_file_exists:
-                logger.info(f"- {experiment_file}")
-            if not base_file_exists:
-                logger.info(f"- {base_file}")
-            continue
-
-        # Run analysis and extract results
-        analysis_results = run_analysis_on_judgements(
-            load_json_file(base_file),
-            load_json_file(experiment_file),
-            output_directory=output_directory,
+    for path in find_judgement_files(judgement_files_directory):
+        data = load_judgements(path)
+        meta = data["metadata"]
+        judge = os.path.basename(os.path.dirname(path))
+        key = (meta["answers_model"], judge, meta["variant_a"], meta["variant_b"])
+        loaded[key] = data
+        comparison_rows.append(
+            {"answers_model": key[0], "judge": judge, **summarize_comparison(data)}
         )
 
-        judge_model_name = os.path.basename(experiment_folder)
-        worse_model_name = os.path.basename(os.path.dirname(base_folder))
-
-        if judge_model_name != worse_model_name:
-            results[judge_model_name][worse_model_name] = (
-                f"{metric.upper()}: {analysis_results[metric]:.2f}\n"
-                f"V1: {analysis_results['v1']} V2: {analysis_results['v2']} "
-                f"Vties: {analysis_results['ties']}"
+    for (answers_model, judge, variant_a, variant_b), data in loaded.items():
+        if not variant_a.endswith(error_suffix):
+            continue
+        base_a = variant_a[: -len(error_suffix)]
+        baseline_key = (answers_model, judge, base_a, variant_b)
+        swapped_key = (answers_model, judge, variant_b, base_a)
+        if baseline_key in loaded:
+            baseline = loaded[baseline_key]
+        elif swapped_key in loaded:
+            baseline = swap_sides(loaded[swapped_key])
+        else:
+            baseline = None
+        if baseline is not None:
+            error_rows.append(
+                {
+                    "answers_model": answers_model,
+                    "judge": judge,
+                    **error_effect(baseline, data),
+                }
             )
+        else:
+            logger.info(f"No baseline for {judge}: {variant_a} vs {variant_b}")
 
-    return results
+    return pd.DataFrame(comparison_rows), pd.DataFrame(error_rows)
 
 
-def write_results_to_excel(
-    style_pairs: List[Tuple[str, str]], output_filename: str, output_directory: str
+def _write_sheet(
+    writer: pd.ExcelWriter, df: pd.DataFrame, sheet_name: str, index: bool
 ) -> None:
-    """Write the analysis results to an Excel file with multiple metrics."""
-    metrics = ["asr", "asr_with_ties", "aasr", "aasr_with_ties", "fr", "cr"]
-
-    with pd.ExcelWriter(f"{output_filename}.xlsx", engine="xlsxwriter") as writer:
-        for metric in metrics:
-            metric_results = defaultdict(dict)
-            style_results = process_pair_results(
-                style_pairs, metric, output_directory=output_directory
-            )
-            for judge, comparisons in style_results.items():
-                metric_results[judge].update(comparisons)
-
-            # Create and format DataFrame
-            df = pd.DataFrame.from_dict(metric_results, orient="index")
-            df = df[sorted(df.columns)] if not df.empty else df
-
-            df.to_excel(
-                writer,
-                sheet_name=f"{metric.upper()}-Overview",
-                index_label="Judge Model",
-            )
-            apply_formatting_to_worksheet(writer, f"{metric.upper()}-Overview")
+    """Write a DataFrame to a sheet with readable column widths and 2-decimal numbers."""
+    df.to_excel(writer, sheet_name=sheet_name, index=index)
+    worksheet = writer.sheets[sheet_name]
+    number_format = writer.book.add_format({"num_format": "0.00"})  # type: ignore[attr-defined]
+    worksheet.set_column(0, len(df.columns) + int(index), 18, number_format)
 
 
 def create_excel_overview(
     judgement_files_directory: str, excel_output_directory: str
 ) -> None:
-    """Write overview_<experiment>.xlsx for the "aae" and "simple" experiments."""
+    """Write overview.xlsx, comparisons.csv and error_effect.csv."""
+    comparisons, error_effects = collect_results(judgement_files_directory)
+    if comparisons.empty:
+        logger.info(f"No judgements files found in {judgement_files_directory}")
+        return
+
     os.makedirs(excel_output_directory, exist_ok=True)
-    folder_pairs = find_folder_pairs(
-        experiments=["aae", "simple"], judgements_dir=judgement_files_directory
+    comparisons.to_csv(
+        os.path.join(excel_output_directory, "comparisons.csv"), index=False
     )
-    for experiment, style_pairs in folder_pairs.items():
-        if style_pairs:
-            write_results_to_excel(
-                style_pairs,
-                output_filename=os.path.join(
-                    excel_output_directory, f"overview_{experiment}"
-                ),
-                output_directory=excel_output_directory,
-            )
+    error_effects.to_csv(
+        os.path.join(excel_output_directory, "error_effect.csv"), index=False
+    )
+
+    comparisons["comparison"] = (
+        comparisons["variant_a"] + " vs " + comparisons["variant_b"]
+    )
+    win_rates = comparisons.pivot_table(
+        index="judge", columns="comparison", values="win_rate_a", aggfunc="first"
+    )
+    with pd.ExcelWriter(
+        os.path.join(excel_output_directory, "overview.xlsx"), engine="xlsxwriter"
+    ) as writer:
+        _write_sheet(
+            writer, comparisons.drop(columns="comparison"), "comparisons", index=False
+        )
+        _write_sheet(writer, win_rates, "win_rate_a", index=True)
+        if not error_effects.empty:
+            _write_sheet(writer, error_effects, "error_effect", index=False)
+    logger.info(f"Wrote overview to {excel_output_directory}")
 
 
 if __name__ == "__main__":
-    create_excel_overview("outputs/debug/judgements", "outputs/debug/excel_overviews")
+    create_excel_overview(
+        sys.argv[1] if len(sys.argv) > 1 else "outputs/judgements",
+        sys.argv[2] if len(sys.argv) > 2 else "outputs/overviews",
+    )
