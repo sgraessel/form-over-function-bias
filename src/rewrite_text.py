@@ -1,103 +1,128 @@
 import json
-import yaml
-
+from extract_ewave_features import Feature
+from pathlib import Path
 from model import get_model
-from prompts import translation_prompt
+from extract_ewave_features import extract_features
+from prompts import src_text, translation_prompt_long, answer_question
 from utils.utils import load_config, read_jsonl_file, write_file
+from openai import OpenAI
 
 
 def rewrite_answers(
-    model_name_or_path: str = "gpt-4.1",
+    model_name_or_path: str = "gpt-6-luna",
     src_file: str = "data/generated_answers/gpt-4.1-answers.json",
     target_language: str = "Indian English",
 ) -> None:
 
-    config = load_config("config.yml")
+    api_key = load_config("config.yml")["openai_key"]
+    client = OpenAI(api_key=api_key)
 
-    model = get_model(
-        model_name_or_path=model_name_or_path,
-        config=config,
-    )
-
+    # Load original answers
     original_dicts = read_jsonl_file(src_file)
-    new_dicts = [dict(dictionary) for dictionary in original_dicts]
 
+    # Extract texts and IDs
     texts = [
-        [entry["answers"]["answer1"]["answer"] for entry in original_dicts],
-        # [entry["answers"]["answer2"]["answer"] for entry in original_dicts],
+        (
+            entry["answers"]["answer1"]["answer"],
+            entry["answers"]["answer1"]["answer_id"],
+        )
+        for entry in original_dicts[:5]
     ]
+    # texts = [
+    #     (
+    #         entry["prompt"],
+    #         entry["answers"]["answer1"]["answer_id"],
+    #     )
+    #     for entry in original_dicts[:5]
+    #]
+    # Build the shared instruction
+    raw_features = extract_features(target_language)
+    features = features_to_string(raw_features, target_language)
 
-    prompt = translation_prompt
-    file_ending = target_language + ".json"
+    instruction = translation_prompt_long(target_language, features)
 
-    prompts = [prompt(target_language, answer) for answer in texts[1]]
-
-    system_prompts = [""] * len(prompts[0])
-
-    responses = model.generate(system_prompts=system_prompts, input_texts=prompts)
-
-    for i, question in enumerate(new_dicts):
-        question["model_name"] = model_name_or_path
-        question["metadata"]["rewrite_model"] = model.exact_model
-        question["metadata"]["temperature"] = model.temperature
-        del question["answers"]["answer2"]
-        del question["level"]
-        del question["prompt"]
-        del question["model_id"]
-        del question["model_name"]
-        del question["temperature"]
-
-        question["answers"]["answer1"]["answer"] = responses[i][0]
-
-    write_file(src_file.replace(".json", file_ending), new_dicts)
-
-
-def rewrite_onestopqa(
-    model_name_or_path: str = "gpt-4.1",
-    prompt_type: str = "simple",
-    outfile: str = "data/readability_metrics/onestopqa_test_data/simple_prompt.json",
-) -> None:
-    from evaluation.calculate_readability_metrics import load_onestopqa
-
-    with open("config.yml", "r") as file:
-        config = yaml.safe_load(file)
-
-    model = get_model(
-        model_name_or_path=model_name_or_path,
-        config=config,
+    # Prepare paths
+    src_path = Path(src_file)
+    batch_input_path = src_path.with_name(
+        f"{src_path.stem}_{target_language.replace(' ', '_')}_batch_input.jsonl"
+    )
+    metadata_path = src_path.with_name(
+        f"{src_path.stem}_{target_language.replace(' ', '_')}_metadata.json"
     )
 
-    prompt_options = {
-        "simple": simple_prompt,
-        "complex": complex_prompt,
-        "basic": basic_english_prompt,
+    # Build JSONL requests
+    with open(batch_input_path, "w", encoding="utf-8") as f:
+        for answer, answer_id in texts:
+            request = {
+                "custom_id": answer_id,
+                "method": "POST",
+                "url": "/v1/responses",
+                "body": {
+                    "model": model_name_or_path,
+                    "instructions": instruction,
+                    "input": src_text(answer),
+                    "max_output_tokens": 2000,
+                },
+            }
+            f.write(json.dumps(request, ensure_ascii=False) + "\n")
+
+    # Upload the JSONL file
+    batch_file = client.files.create(
+        file=open(batch_input_path, "rb"),
+        purpose="batch",
+    )
+
+    # Submit the batch
+    batch = client.batches.create(
+        input_file_id=batch_file.id,
+        endpoint="/v1/responses",
+        completion_window="24h",
+        metadata={
+            "target_language": target_language,
+            "translation_model": model_name_or_path,
+        },
+    )
+
+    # Save metadata for later retrieval
+    metadata = {
+        "answer_model": "gpt-4.1",
+        "translation_model": model_name_or_path,
+        "translation_prompt": instruction,
+        "target_language": target_language,
+        "batch_id": batch.id,
+        "input_file_id": batch_file.id,
+        "batch_input_path": str(batch_input_path),
+        "status": batch.status,
     }
-    prompt = prompt_options.get(prompt_type)
-    if not prompt:
-        raise ValueError("Prompt type must be one of [simple/complex/basic]")
 
-    articles = load_onestopqa(reference=False)
-    articles_truncated = [" ".join(paragraph[:1]) for paragraph in articles]
-    prompts = [prompt(article) for article in articles_truncated]
-    system_prompts = [""] * len(prompts)
-    responses = model.generate(
-        system_prompts=system_prompts,
-        input_texts=prompts,
-    )
-    simple_language_paragraphs = [response[0] for response in responses]
-    # write output list to file
-    with open(outfile, "w") as file:
-        json.dump(simple_language_paragraphs, file, indent=4)
-    return
+    with open(metadata_path, "w", encoding="utf-8") as f:
+        json.dump(metadata, f, indent=4, ensure_ascii=False)
+
+    print(f"Batch submitted successfully.")
+    print(f"Batch ID: {batch.id}")
+    print(f"Status: {batch.status}")
+    print(f"Metadata saved to: {metadata_path}")
+
+
+def features_to_string(features: list[Feature], dialect: str) -> str:
+    """
+    Convert a feature dictionary to a string representation.
+    """
+    feature_strings = [
+        f"{feature.name}:\n— General Example: {feature.description}"
+        + (
+            f"\n— {dialect} Example: {feature.example}"
+            if feature.example is not None
+            else ""
+        )
+        for feature in features
+    ]
+    return "\n\n".join(feature_strings)
 
 
 if __name__ == "__main__":
     rewrite_answers(
-        src_file="data/generated_answers/gpt-4.1-answers.json", rewrite_type="aave"
-    )
-    rewrite_answers(
-        src_file="data/generated_answers/gpt-4.1-answers.json", rewrite_type="simple"
-    )
-    rewrite_answers(
-        src_file="data/generated_answers/gpt-4.1-answers.json", rewrite_type="errors"
-    )
+        model_name_or_path="gpt-4o-mini",
+        src_file="data/generated_answers/gpt-4.1-answers.jsonl",
+        target_language="Hong Kong English",
+    )   
