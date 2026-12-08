@@ -5,8 +5,10 @@ import pytest
 from evaluation.analyze_results import (
     TIE,
     error_effect,
+    question_rows,
     summarize_comparison,
     swap_sides,
+    wilson_interval,
 )
 
 
@@ -88,3 +90,28 @@ def test_swap_sides():
     )
     assert summarize_comparison(swapped)["win_rate_b"] == 1.0
     assert data["metadata"]["variant_a"] == "en"  # original unchanged
+
+
+def test_wilson_interval():
+    low, high = wilson_interval(50, 100)
+    assert low == pytest.approx(0.4038, abs=1e-3) and high == pytest.approx(
+        0.5962, abs=1e-3
+    )
+    assert wilson_interval(0, 10)[0] == 0.0
+    assert all(x != x for x in wilson_interval(0, 0))  # NaN for empty samples
+
+
+def test_question_rows():
+    data = judgements("en", "de", {"q1": (["en", TIE], ["Unknown", "de"])})
+    assert question_rows(data) == [
+        {
+            "question_id": "q1",
+            "votes_a": 1,
+            "votes_b": 1,
+            "votes_tie": 1,
+            "votes_unknown": 1,
+            "winner": TIE,
+            "winner_a_first": "en",
+            "winner_b_first": "de",
+        }
+    ]
