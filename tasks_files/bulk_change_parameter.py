@@ -2,10 +2,15 @@
 This script prompts the user for a parameter name and a new value, infers the correct
 datatype (bool, int, float, null, list, dict), and updates that parameter for all tasks
 in the JSON files within the 'tasks_files' directory.
+
+The parameter name must be a dotted path, e.g. ``model_parameters.batch_size``.
+Run from the repository root:
+    python tasks_files/bulk_change_parameter.py
 """
 
 import json
 import os
+
 
 def parse_value(val: str):
     """Infer type: bool, int, float, null, list, dict, or fallback to string."""
@@ -78,4 +83,3 @@ if __name__ == "__main__":
             json.dump(task_data, f, indent=4)
 
     print(f"All tasks have been updated: set '{param_name}' to {new_value!r}.")
-

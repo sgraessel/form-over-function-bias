@@ -1,3 +1,17 @@
+"""
+Readability analysis used to choose the Simple English rewriting prompt.
+
+Compares the readability (textstat metrics, passive voice ratio) and the
+BERTScore of texts produced with different simplification prompts on
+OneStopQA articles (data/readability_metrics/onestopqa_test_data) against
+the original (advanced) and simplified (elementary) reference versions, and
+plots the metrics to data/readability_metrics. SARI is stubbed because the
+easse package is not on PyPI.
+
+Usage:
+    python src/evaluation/calculate_readability_metrics.py
+"""
+
 import json
 from statistics import mean
 from typing import List
@@ -23,7 +37,7 @@ def calculate_readability_metrics(texts: List[str] | str, verbose: bool = True) 
     Args:
       texts (List[str] | str): List of texts or path to JSON file containing
       texts to analyze.
-      verbosity (int): If true, print the mean of each calculated metric.
+      verbose (bool): If true, print the mean of each calculated metric.
 
     Returns:
       dict: A dictionary containing the readability metrics.
@@ -204,8 +218,10 @@ def calculate_sari_onestopQA(
     # )
     #
     # return corpus_sari_sae
-    raise NotImplementedError("EASSE package is not available on PyPI. "
-                            "This function requires manual installation from source.")
+    raise NotImplementedError(
+        "EASSE package is not available on PyPI. "
+        "This function requires manual installation from source."
+    )
 
 
 def compute_bertscore(

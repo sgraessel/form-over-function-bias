@@ -1,8 +1,18 @@
-import polars as pl
+"""
+Look up the grammatical features of an English variety in eWAVE.
+
+The CSV files in data/ewave are the CLDF export of the electronic World Atlas
+of Varieties of English (https://ewave-atlas.org).
+"""
+
 from typing import NamedTuple
+
+import polars as pl
 
 
 class Feature(NamedTuple):
+    """An eWAVE feature: name, description, attestation and an example sentence (if any)."""
+
     name: str
     description: str
     attestation: float
@@ -13,6 +23,19 @@ EWAVE_PATH = "data/ewave"
 
 
 def extract_features(language: str) -> list[Feature]:
+    """
+    Return the features eWAVE rates as pervasive ("A") for ``language``.
+
+    Args:
+        language: eWAVE variety name (case-insensitive), e.g. "Indian English".
+
+    Returns:
+        The features sorted by attestation (rarest first), each with the
+        variety's own example sentence if eWAVE has one.
+
+    Raises:
+        ValueError: If the name matches no variety or more than one.
+    """
     langs = pl.read_csv(f"{EWAVE_PATH}/languages.csv")
     ids = langs.filter(pl.col("Name").str.to_lowercase() == language.lower())["ID"]
     if len(ids) != 1:

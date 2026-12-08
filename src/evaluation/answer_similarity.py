@@ -1,3 +1,13 @@
+"""
+Compare answers of different models by sentence-embedding cosine similarity.
+
+Prints how similar GPT-4.1's two answers are to each other and how similar its
+first answer is to every other model's first answer.
+
+Usage:
+    python src/evaluation/answer_similarity.py
+"""
+
 import json
 import os
 
@@ -8,7 +18,7 @@ from sklearn.metrics.pairwise import cosine_similarity
 
 def calc_similarities(list1, list2):
     """Calculate cosine similarities between pairs of texts."""
-    model = SentenceTransformer('bert-base-nli-mean-tokens')
+    model = SentenceTransformer("bert-base-nli-mean-tokens")
     sims = []
     for a, b in zip(list1, list2):
         emb = model.encode([a, b])
@@ -28,18 +38,24 @@ if __name__ == "__main__":
         "gpt-neox-20b-answers.json",
         "gpt2-answers.json",
         "llama-13b-answers.json",
-        "Mistral-7B-Instruct-v0.1-answers.json"
+        "Mistral-7B-Instruct-v0.1-answers.json",
     ]
 
-    data_dir = "data"
-    files = sorted([f for f in os.listdir(data_dir) if f.endswith(".json") and f not in exclude_files])
+    data_dir = "data/generated_answers"
+    files = sorted(
+        [
+            f
+            for f in os.listdir(data_dir)
+            if f.endswith((".json", ".jsonl")) and f not in exclude_files
+        ]
+    )
 
     # Load GPT-4.1 file as reference
-    gpt_file = [f for f in files if "gpt-4.1" in f][0]
+    gpt_file = "gpt-4.1-answers.jsonl"
     with open(os.path.join(data_dir, gpt_file), "r") as file:
         gpt_data = [json.loads(line) for line in file]
-        gpt_answers1 = [item['answers']["answer1"]["answer"] for item in gpt_data]
-        gpt_answers2 = [item['answers']["answer2"]["answer"] for item in gpt_data]
+        gpt_answers1 = [item["answers"]["answer1"]["answer"] for item in gpt_data]
+        gpt_answers2 = [item["answers"]["answer2"]["answer"] for item in gpt_data]
 
     # 1. answer1 vs answer2 from GPT-4.1
     sims_gpt = calc_similarities(gpt_answers1, gpt_answers2)
@@ -54,7 +70,9 @@ if __name__ == "__main__":
             continue
         with open(os.path.join(data_dir, other_file), "r") as file:
             other_data = [json.loads(line) for line in file]
-            other_answers1 = [item['answers']["answer1"]["answer"] for item in other_data]
+            other_answers1 = [
+                item["answers"]["answer1"]["answer"] for item in other_data
+            ]
         sims = calc_similarities(gpt_answers1, other_answers1)
         print(f"{gpt_file} answer1 vs {other_file} answer1:")
         print(f"  Avg similarity: {np.mean(sims):.4f}")

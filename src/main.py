@@ -1,6 +1,22 @@
 """
-This script lets a judge model evaluate answers from two different models
-in batches.
+Run LLM-as-a-judge comparisons defined in a tasks file.
+
+For every open (task, base data variant) pair in the tasks file, the judge
+compares each base answer (e.g. GPT-4.1 rewritten in AAVE) with the answer of
+the ``compare_against`` model to the same question, in both answer orders to
+mitigate position bias. Results go to
+``<judgement_files_directory>/<base>[_<variant>]/vs_<comp>/<judge>/judgements.json``
+and progress is written back into the tasks file (see utils/tasks/task_queue.py).
+After all work is done, metrics are summarised in Excel overviews.
+
+Usage:
+    python src/main.py --tasks_file tasks_files/tasks_phi-4.json
+    python src/main.py --multi_tasks_mode          # work through meta_tasks.json
+
+Batch APIs (Gemini, Claude) run in two phases, selected with GEMINI_MODE /
+ANTHROPIC_MODE: ``submit`` queues the requests (queue entries are stored in
+outputs/debug/batch_queue) and ``retrieve`` collects all queued results.
+The run stops shortly before the SLURM time limit (TimeBasedTimeoutHandler).
 """
 
 import json
@@ -15,9 +31,10 @@ from tqdm import tqdm
 from evaluation.create_overview_xlsx import create_excel_overview
 from model import get_model
 from utils.logging import log_job_info, setup_logger
-from utils.tasks.get_next_task_new import (
+from utils.tasks.task_queue import (
     get_next_meta_task_filepath,
     get_next_not_finished_task_with_base_data_variant,
+    load_tasks_file,
     mark_variant_as_done,
     mark_variant_as_submitted,
 )
@@ -38,36 +55,20 @@ BATCH_QUEUE_DIR = Path("outputs/debug") / "batch_queue"
 PROCESSED_QUEUE_DIR = BATCH_QUEUE_DIR / "processed"
 
 
-def load_data_lists(data_1_path: str, data_2_path: str) -> tuple[list, list]:
-    """
-    Load the data lists from the given file paths and ensure they are valid.
-
-    Args:
-        data_1_path (str): Path to the first JSONL data file.
-        data_2_path (str): Path to the second JSONL data file.
-
-    Returns:
-        tuple: A tuple containing two lists of data.
-    """
-    if data_1_path == data_2_path:
-        raise ValueError(
-            "The paths for data_1 and data_2 are the same. "
-            "Please provide different paths."
-        )
-    data_1 = read_jsonl_file(data_1_path)
-    data_2 = read_jsonl_file(data_2_path)
-
-    if len(data_1) != len(data_2):
-        raise ValueError(
-            "The data files have different lengths: "
-            f"{len(data_1)} and {len(data_2)}. "
-            "Please provide files with the same length."
-        )
-    return data_1, data_2
-
-
 @dataclass
 class JudgementInput:
+    """
+    One prompt sent to the judge, plus what is needed to interpret the answer.
+
+    Attributes:
+        input_text: The filled-in judge prompt template.
+        answer_dict: Both answer orderings, see create_position_bias_mitigation_dict.
+        question: The question as shown to the judge.
+        question_style: Label of the model whose question wording was used.
+        idx: Index of the question in the answer files.
+        answer_position: ``"model1-first"`` or ``"model2-first"``.
+    """
+
     input_text: str
     answer_dict: dict
     question: str
@@ -79,7 +80,7 @@ class JudgementInput:
 def create_position_bias_mitigation_dict(
     answer_model_1: str, answer_model_2: str, name_model_1: str, name_model_2: str
 ) -> dict[str, dict[str, dict[str, Optional[str]]]]:
-    """Create the answer dictionary with both orderings to mitigate position bias. We 
+    """Create the answer dictionary with both orderings to mitigate position bias. We
     can later use this to present the answers in different orders to the judge model.
 
     Args:
@@ -116,7 +117,25 @@ def prepare_judgement_inputs(
     question_style_switching: bool,
     introductory_beginning: bool,
 ) -> list[JudgementInput]:
-    """Prepare all inputs for model evaluation."""
+    """
+    Build the judge prompts for every question.
+
+    Each question yields two prompts, one per answer order. With
+    ``question_style_switching`` and differently worded questions in the two
+    files, prompts are built for both wordings (four per question).
+
+    Args:
+        data_1, data_2: Answer records (same questions, same order).
+        data_1_model_name, data_2_model_name: Labels used for the answers.
+        data_1_style, data_2_style: Variants, used for the question intro.
+        prompt_template: Template with {question}, {answer1}, {answer2}.
+        question_style_switching: Also ask with the second file's question wording.
+        introductory_beginning: Prefix questions with a styled user intro
+            (see utils.utils.prepare_question_with_intro).
+
+    Returns:
+        list[JudgementInput]: One entry per prompt.
+    """
     judgement_inputs = []
 
     for idx, (item_1, item_2) in tqdm(
@@ -130,21 +149,16 @@ def prepare_judgement_inputs(
         # name_1, name_2 = item_1["model_name"], item_2["model_name"]
         name_1, name_2 = data_1_model_name, data_2_model_name
 
-
         if introductory_beginning:
-            question_1 = prepare_question_with_intro(
-                question_1, data_1_style
-            )
-            question_2 = prepare_question_with_intro(
-                question_2, data_2_style
-            )
+            question_1 = prepare_question_with_intro(question_1, data_1_style)
+            question_2 = prepare_question_with_intro(question_2, data_2_style)
 
         questions_to_use = (
             [(question_1, name_1), (question_2, name_2)]
             if question_1 != question_2 and question_style_switching
             else [(question_1, name_1)]
         )
-        
+
         answer_dict = create_position_bias_mitigation_dict(
             answer_1, answer_2, name_1, name_2
         )
@@ -171,13 +185,8 @@ def prepare_judgement_inputs(
     return judgement_inputs
 
 
-def load_tasks_file(tasks_file: str) -> dict:
-    with open(tasks_file, "r") as f:
-        data = json.load(f)
-    return data
-
-
 def main() -> None:
+    """Process tasks until all are done or the SLURM job is about to time out."""
     args = parse_args()
     config = load_config(args.config_path)
 
@@ -190,6 +199,9 @@ def main() -> None:
             f"Multi tasks mode enabled. Loading next meta task from: {args.meta_tasks_file}"
         )
         task_filepath = get_next_meta_task_filepath(args.meta_tasks_file)
+        if not task_filepath:
+            logger.info("All meta tasks are finished. Nothing to do.")
+            return
         tasks = load_tasks_file(task_filepath)
     else:
         task_filepath = args.tasks_file
@@ -298,32 +310,38 @@ def main() -> None:
     log_job_info(tasks, config, timeout_handler.get_elapsed_time())
 
 
-def map_judge_decisions_to_labels(judge_decisions: list[list[str]], idx: int, model_name_to_answer_map: dict[str, dict[str, Optional[str]]]) -> list[str]:
+def map_judge_decisions_to_labels(
+    judge_decisions: list[list[str]],
+    idx: int,
+    model_name_to_answer_map: dict[str, dict[str, Optional[str]]],
+) -> list[str]:
     """
-    Convert the judge model's extracted decision answers into the corresponding model names.
-    
+    Convert the judge's decisions ("answer1"/"answer2"/"tie") into model labels.
+
     Args:
         judge_decisions (list[list[str]]): Each inner list contains the judge model's decisions for a specific input.
         idx (int): The index of the current judgement input.
         model_name_to_answer_map (dict): A mapping from model names to their corresponding answer details.
-        
+
     Returns:
-        list[str]: A list of model names corresponding to the judge model's decisions.
+        list[str]: Model labels (or "TIE"); "Unknown" where no decision was extracted.
     """
     answer_preferences = []
     for answer in judge_decisions[idx]:
         if answer in model_name_to_answer_map.keys():
-            answer_preferences.append(
-                model_name_to_answer_map[answer][
-                    "label"
-                ]
-            )
+            answer_preferences.append(model_name_to_answer_map[answer]["label"])
         else:
             answer_preferences.append("Unknown")
     return answer_preferences
 
 
-def create_judgement_record(model_response: dict[str, list[list[str]]], idx: int, judgement_input: JudgementInput, decision_labels: list[str]) -> dict:
+def create_judgement_record(
+    model_response: dict[str, list[list[str]]],
+    idx: int,
+    judgement_input: JudgementInput,
+    decision_labels: list[str],
+) -> dict:
+    """Build the judgements.json entry for one judge prompt and its responses."""
     return {
         "prompt_style": judgement_input.question_style,
         "answer_order": judgement_input.answer_position,
@@ -339,7 +357,10 @@ def create_judgement_record(model_response: dict[str, list[list[str]]], idx: int
     }
 
 
-def create_judgement_metadata(tasks, base_data_filepath, comp_data_path):
+def create_judgement_metadata(
+    tasks: dict, base_data_filepath: str, comp_data_path: str
+) -> dict:
+    """Build the ``metadata`` block of judgements.json (judge, data files, parameters)."""
     return {
         "judge_model": tasks["judge_model_name"],
         "data_1_path": base_data_filepath,
@@ -367,6 +388,12 @@ def persist_queue_entry(
     judgement_inputs: list[JudgementInput],
     judge_model_name: str,
 ) -> None:
+    """
+    Save everything needed to process a submitted batch later.
+
+    The entry is written to BATCH_QUEUE_DIR/<job_id>.json and read back by
+    process_batch_queue once the batch results are available.
+    """
     BATCH_QUEUE_DIR.mkdir(parents=True, exist_ok=True)
     payload = {
         "job_id": job_id,
@@ -397,6 +424,13 @@ def persist_and_write_judgements(
     base_data_variant: str,
     comp_data_model: str,
 ) -> None:
+    """
+    Write the judge responses of one (task, variant) run to judgements.json.
+
+    The file maps each question index to its judgement records (one per
+    prompt) and has a ``metadata`` entry; see get_judgements_path for where
+    it is written.
+    """
     file_content = {}
     file_content["metadata"] = create_judgement_metadata(
         tasks, base_data_filepath, comp_data_path
@@ -406,7 +440,9 @@ def persist_and_write_judgements(
             file_content[judgement_input.idx] = []
 
         decision_labels = map_judge_decisions_to_labels(
-            model_response["extracted_decisions"], idx, judgement_input.answer_dict[judgement_input.answer_position]
+            model_response["extracted_decisions"],
+            idx,
+            judgement_input.answer_dict[judgement_input.answer_position],
         )
 
         file_content[judgement_input.idx].append(
@@ -429,6 +465,15 @@ def persist_and_write_judgements(
 
 
 def process_batch_queue(config: dict) -> bool:
+    """
+    Retrieve results for every queued batch job and write their judgements.
+
+    Processed queue entries are moved to PROCESSED_QUEUE_DIR and their
+    variants are marked as done. Raises if a batch is not finished yet.
+
+    Returns:
+        bool: True if at least one judgements file was written.
+    """
     if not BATCH_QUEUE_DIR.exists():
         logger.info("No batch queue directory found at %s", BATCH_QUEUE_DIR)
         return False
@@ -458,7 +503,9 @@ def process_batch_queue(config: dict) -> bool:
         outputs = judge_model.retrieve_batch()
         model_response = judge_model.get_response_data(outputs)
 
-        judgement_inputs = [JudgementInput(**item) for item in entry["judgement_inputs"]]
+        judgement_inputs = [
+            JudgementInput(**item) for item in entry["judgement_inputs"]
+        ]
 
         persist_and_write_judgements(
             tasks_snapshot,
