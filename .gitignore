@@ -148,3 +148,6 @@ outputs/debug/
 outputs/slurm/
 outputs/batch_queue/
 outputs/rewrites/
+
+# Personal presentation drafts
+kolloquium/
