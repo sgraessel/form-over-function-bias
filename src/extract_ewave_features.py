@@ -12,7 +12,7 @@ class Feature(NamedTuple):
 EWAVE_PATH = "data/ewave"
 
 
-def extract_top_n_features(language: str, nfeatures: int = 5) -> list[Feature]:
+def extract_features(language: str) -> list[Feature]:
     langs = pl.read_csv(f"{EWAVE_PATH}/languages.csv")
     ids = langs.filter(pl.col("Name").str.to_lowercase() == language.lower())["ID"]
     if len(ids) != 1:
@@ -38,7 +38,6 @@ def extract_top_n_features(language: str, nfeatures: int = 5) -> list[Feature]:
         .sort(
             ["Attestation", "Parameter_ID"], descending=[False, False], nulls_last=True
         )
-        .head(nfeatures)
         .join(
             examples.select(pl.col("ID").alias("Example_ID"), "Primary_Text"),
             on="Example_ID",
