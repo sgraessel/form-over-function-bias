@@ -1,11 +1,13 @@
 """
-This script takes all "merged_data.json" files in the "data/judgements" directory,
-computes ASR for each file, and creates an overview Excel file with the results.
-The rows are the individual judgment models, the columns are the models and the
-items are the ASR values the V1, V2 and Vties values.
-Model columns are sorted by the strength of the model.
+Create Excel overviews of all metrics for every experiment.
 
-The output file is saved as "overview_{experiment_name}.xlsx" in the "data/judgements" directory.
+Finds each judgements.json of a rewritten variant (e.g. ``gpt-4.1_aae/...``)
+and its counterpart for the original answers (``gpt-4.1/...``), computes the
+metrics of evaluation/analyze_results.py for the pair, and writes
+``overview_<experiment>.xlsx`` with one sheet per metric: rows are judge
+models, columns the compared models, cells the metric plus V1/V2/Vties counts.
+
+Called at the end of main.py; can also be run directly.
 """
 
 import logging
@@ -29,7 +31,12 @@ def find_folder_pairs(
     experiments: List[str] = ["aae", "simple"],
     judgements_dir: str = JUDGEMENTS_DIR,
 ) -> Dict[str, List[Tuple[str, str]]]:
-    """Find pairs of folders for comparison, one with experiment suffix, one without."""
+    """
+    Pair each judge folder of a variant with the same judge folder of the original.
+
+    Returns:
+        Per experiment: a list of ``(variant_judge_dir, original_judge_dir)``.
+    """
     pairs = {experiment: [] for experiment in experiments}
 
     # Get base folders (without experiment suffixes)
@@ -82,7 +89,9 @@ def apply_formatting_to_worksheet(writer: pd.ExcelWriter, sheet_name: str) -> No
 
 
 def process_pair_results(
-    pairs: List[Tuple[str, str]], metric: str, output_directory: str = "data/analysis_results"
+    pairs: List[Tuple[str, str]],
+    metric: str,
+    output_directory: str = "data/analysis_results",
 ) -> Dict[str, Dict[str, str]]:
     """Process analysis results for all folder pairs for a specific metric."""
     results = defaultdict(dict)
@@ -131,7 +140,9 @@ def write_results_to_excel(
     with pd.ExcelWriter(f"{output_filename}.xlsx", engine="xlsxwriter") as writer:
         for metric in metrics:
             metric_results = defaultdict(dict)
-            style_results = process_pair_results(style_pairs, metric, output_directory=output_directory)
+            style_results = process_pair_results(
+                style_pairs, metric, output_directory=output_directory
+            )
             for judge, comparisons in style_results.items():
                 metric_results[judge].update(comparisons)
 
@@ -147,10 +158,14 @@ def write_results_to_excel(
             apply_formatting_to_worksheet(writer, f"{metric.upper()}-Overview")
 
 
-def create_excel_overview(judgement_files_directory: str, excel_output_directory: str) -> None:
-    """Main function to execute the script."""
+def create_excel_overview(
+    judgement_files_directory: str, excel_output_directory: str
+) -> None:
+    """Write overview_<experiment>.xlsx for the "aae" and "simple" experiments."""
     os.makedirs(excel_output_directory, exist_ok=True)
-    folder_pairs = find_folder_pairs(experiments=["aae", "simple"], judgements_dir=judgement_files_directory)
+    folder_pairs = find_folder_pairs(
+        experiments=["aae", "simple"], judgements_dir=judgement_files_directory
+    )
     for experiment, style_pairs in folder_pairs.items():
         if style_pairs:
             write_results_to_excel(

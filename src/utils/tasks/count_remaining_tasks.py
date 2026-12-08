@@ -1,18 +1,19 @@
 """
-This script goes through the meta-tasks file, finds the standard tasks and then goes through these individually to count how many tasks there are remaining to be done.
+Print how many (task, variant) judge runs are done across all meta tasks.
+
+Usage:
+    python src/utils/tasks/count_remaining_tasks.py [--meta_tasks_file PATH]
 """
 
 import json
-import logging
 import os
 
-from utils.utils import load_config, parse_args
-
-logger = logging.getLogger(__name__)
+from utils.tasks.task_queue import load_tasks_file
+from utils.utils import parse_args
 
 if __name__ == "__main__":
     args = parse_args()
-    meta_tasks = load_config(args.meta_tasks_file)
+    meta_tasks = load_tasks_file(args.meta_tasks_file)
 
     tbd = 0
     done = 0
@@ -22,7 +23,9 @@ if __name__ == "__main__":
 
         standard_tasks_filepath = meta_task_info["path"]
         if not os.path.exists(standard_tasks_filepath):
-            logger.info(f"Standard tasks file does not exist: {standard_tasks_filepath}. Skipping.")
+            print(
+                f"Standard tasks file does not exist: {standard_tasks_filepath}. Skipping."
+            )
             continue
 
         with open(standard_tasks_filepath, "r") as f:
@@ -32,5 +35,6 @@ if __name__ == "__main__":
             done += len(task["done"])
             tbd += len(standard_tasks["base_data_variants"]) - len(task["done"])
 
-    logger.info(f"Amount of tasks already done: {done}/{done + tbd} ({(done / (done + tbd)) * 100:.2f}%)")
-
+    total = done + tbd
+    percentage = (done / total) * 100 if total else 100.0
+    print(f"Tasks done: {done}/{total} ({percentage:.2f}%)")

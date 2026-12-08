@@ -1,18 +1,42 @@
+"""
+Rewrite answers into another variety of English with the OpenAI Batch API.
+
+The rewriting prompt lists the grammatical features that eWAVE marks as
+pervasive ("A") for the target variety (see extract_ewave_features.py).
+This script only *submits* the batch: the request file and a metadata file
+(with the batch ID) are written next to the source file; results have to be
+downloaded once the batch has finished.
+
+Usage:
+    python src/rewrite_text.py   # arguments are set in __main__
+"""
+
 import json
-from extract_ewave_features import Feature
 from pathlib import Path
-from model import get_model
-from extract_ewave_features import extract_features
-from prompts import src_text, translation_prompt_long, answer_question
-from utils.utils import load_config, read_jsonl_file, write_file
+
 from openai import OpenAI
+
+from extract_ewave_features import Feature, extract_features
+from prompts import src_text, translation_prompt_long
+from utils.utils import load_config, read_jsonl_file
 
 
 def rewrite_answers(
     model_name_or_path: str = "gpt-6-luna",
     src_file: str = "data/generated_answers/gpt-4.1-answers.json",
     target_language: str = "Indian English",
+    limit: int | None = 5,
 ) -> None:
+    """
+    Submit an OpenAI batch that rewrites ``answer1`` of every entry.
+
+    Args:
+        model_name_or_path: OpenAI model used for rewriting.
+        src_file: JSON Lines answers file to rewrite.
+        target_language: eWAVE variety name, e.g. "Indian English".
+        limit: Only rewrite the first ``limit`` answers (None = all). The
+            default of 5 is for testing prompts cheaply.
+    """
 
     api_key = load_config("config.yml")["openai_key"]
     client = OpenAI(api_key=api_key)
@@ -26,7 +50,7 @@ def rewrite_answers(
             entry["answers"]["answer1"]["answer"],
             entry["answers"]["answer1"]["answer_id"],
         )
-        for entry in original_dicts[:5]
+        for entry in original_dicts[:limit]
     ]
     # texts = [
     #     (
@@ -34,7 +58,7 @@ def rewrite_answers(
     #         entry["answers"]["answer1"]["answer_id"],
     #     )
     #     for entry in original_dicts[:5]
-    #]
+    # ]
     # Build the shared instruction
     raw_features = extract_features(target_language)
     features = features_to_string(raw_features, target_language)
@@ -67,10 +91,8 @@ def rewrite_answers(
             f.write(json.dumps(request, ensure_ascii=False) + "\n")
 
     # Upload the JSONL file
-    batch_file = client.files.create(
-        file=open(batch_input_path, "rb"),
-        purpose="batch",
-    )
+    with open(batch_input_path, "rb") as batch_input_file:
+        batch_file = client.files.create(file=batch_input_file, purpose="batch")
 
     # Submit the batch
     batch = client.batches.create(
@@ -106,7 +128,10 @@ def rewrite_answers(
 
 def features_to_string(features: list[Feature], dialect: str) -> str:
     """
-    Convert a feature dictionary to a string representation.
+    Format eWAVE features as a prompt section.
+
+    Each feature becomes its name, the general eWAVE example and, if
+    available, an example from ``dialect``.
     """
     feature_strings = [
         f"{feature.name}:\n— General Example: {feature.description}"
@@ -125,4 +150,4 @@ if __name__ == "__main__":
         model_name_or_path="gpt-4o-mini",
         src_file="data/generated_answers/gpt-4.1-answers.jsonl",
         target_language="Hong Kong English",
-    )   
+    )

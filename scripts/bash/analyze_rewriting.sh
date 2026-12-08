@@ -1,6 +1,7 @@
-set -e # Exit on error
-set -u # Treat unset variables as an error
+#!/bin/bash
+set -euo pipefail
 
-export PYTHONPATH="$(pwd):${PYTHONPATH:-}"
+
+export PYTHONPATH="$(pwd)/src:${PYTHONPATH:-}"
 
 python -u src/evaluation/rewriting_analysis.py

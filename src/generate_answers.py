@@ -1,5 +1,14 @@
 """
-This script generates a file with answers to the prompts in the data file
+Generate answers to the questions in a data file with one model.
+
+Each input line (e.g. from data/chen-et-al/raw_data.json) is copied and gets
+an ``answers`` dict with ``answer1``/``answer2`` (each with a random
+``answer_id``), the generating model's name and metadata. Output is JSON Lines.
+
+Usage:
+    python src/generate_answers.py \
+        --answer_generation_model_name_or_path Qwen/Qwen2-7B-Instruct \
+        --output_path data/generated_answers/Qwen2-7B-Instruct-answers.json
 """
 
 import json
@@ -34,8 +43,7 @@ def main():
 
     if not os.path.exists(os.path.dirname(args.output_path)):
         os.makedirs(os.path.dirname(args.output_path), exist_ok=True)
-        
-        
+
     # batch generate answers for all prompts
     prompts = [entry["prompt"] for entry in data]
     num_generations = 2
@@ -60,8 +68,11 @@ def main():
         generated_data["model_name"] = args.answer_generation_model_name_or_path
 
         responses = responses_batch[idx]
-        if isinstance(responses, list) and len(responses) == 1:
-            responses = responses[0]
+        if len(responses) < num_generations:
+            raise ValueError(
+                f"Expected {num_generations} responses per prompt, got {len(responses)}. "
+                "Configure the model to generate at least that many."
+            )
 
         generated_data["answers"] = {}
         for i in range(num_generations):
