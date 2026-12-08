@@ -166,6 +166,7 @@ Examples for our setup (bwUniCluster 3.0); they may need adjustments on your sys
 - `judgements/<answers_model>/<judge>/<a>_vs_<b>.json` - Judge outputs
 - `overviews/` - Excel/CSV overviews of all metrics
 - `rewrites/` - Bookkeeping of rewriting batches; `rewrites/previews/` for previews and `--limit` runs
+- `rewrite_experiments/` - Dialect rewriting prompt pilots (tracked in git, see its README)
 - `batch_queue/` - Submitted judge batches waiting to be retrieved
 - `slurm/` - SLURM job logs
 
