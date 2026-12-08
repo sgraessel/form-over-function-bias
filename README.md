@@ -100,7 +100,18 @@ To test the pipeline without GPUs or API credits, set `"judge_model_name": "Rand
 
 ### 4. Analyse
 
-Every judging run ends by writing `outputs/overviews/overview.xlsx` (plus `comparisons.csv` and `error_effect.csv`) over all judgements found. Further analyses:
+Every judging run ends by collecting all judgements found into three CSV tables in `outputs/results/` (long format, one row per observation):
+
+| File | One row per | Contents |
+| --- | --- | --- |
+| `comparisons.csv` | judge × comparison | win/tie rates with 95% CIs, vote shares, position bias |
+| `questions.csv` | judge × comparison × question | vote counts and winners, for custom statistics and plots |
+| `error_effect.csv` | judge × error comparison | baseline vs. error win rate, persistence (with CIs) |
+
+`comparison_type` (`control`, `baseline`, `error`, `pair`) makes filtering easy, e.g.
+`df[df.comparison_type == "error"]`. The columns are described in `src/evaluation/collect_results.py`; run it directly to rebuild the tables.
+
+Further analyses:
 
 ```bash
 bash scripts/bash/analyze_results.sh <en_error_vs_de.json> [<en_vs_de.json>]   # one comparison
@@ -129,7 +140,7 @@ uv run python src/export_to_xlsx.py --json_path <judgements.json> --xlsx_path ou
 - `extract_ewave_features.py` - Look up a variety's features in eWAVE
 - `export_to_xlsx.py` - Export a judgements file to Excel for reading
 - `calculate_cost.py` - Estimate Claude judging costs
-- **evaluation/** - Metrics (`analyze_results.py`), the overview, error ROUGE scores
+- **evaluation/** - Metrics (`analyze_results.py`), the CSV result tables (`collect_results.py`), error ROUGE scores
 - **utils/** - Config/path helpers, logging, the task queue and the comparison generator (`utils/tasks/`)
 
 </details>
@@ -162,7 +173,7 @@ Examples for our setup (bwUniCluster 3.0); they may need adjustments on your sys
 <summary><strong>outputs/</strong> (generated)</summary>
 
 - `judgements/<answers_model>/<judge>/<a>_vs_<b>.json` - Judge outputs
-- `overviews/` - Excel/CSV overviews of all metrics
+- `results/` - CSV result tables of all judgements
 - `rewrites/` - Bookkeeping of rewriting batches; `rewrites/previews/` for previews and `--limit` runs
 - `rewrite_experiments/` - Dialect rewriting prompt pilots (tracked in git, see its README)
 - `batch_queue/` - Submitted judge batches waiting to be retrieved
@@ -194,7 +205,7 @@ Copy `config.yml.example` to `config.yml` and fill it in. `config.yml` is git-ig
 | `anthropic_api_key`, `gemini_api_key` | Claude and Gemini judges |
 | `gemini_project_id`, `gemini_input_bucket` | Gemini batch jobs (Vertex AI + Cloud Storage) |
 | `cache_dir` | Model download directory (use a workspace, not your home directory, on the cluster) |
-| `judgement_files_directory`, `excel_output_directory`, `run_info_csv_path` | Where judge outputs, overviews and the job log go |
+| `judgement_files_directory`, `results_directory`, `run_info_csv_path` | Where judge outputs, result tables and the job log go |
 
 API keys can also be set as `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and `GEMINI_API_KEY`. Batch runs read further settings from the environment (`ANTHROPIC_MODE`/`GEMINI_MODE`, `*_BATCH_STATE_PATH`, ...); see the class docstrings in `src/model.py`.
 

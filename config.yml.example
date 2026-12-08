@@ -6,5 +6,5 @@ gemini_project_id: <your_project_id_here>
 gemini_input_bucket: <your_bucket_here>
 cache_dir: <cache workspace dir for bwUniCluster 3.0>
 judgement_files_directory: outputs/judgements
-excel_output_directory: outputs/overviews
+results_directory: outputs/results
 run_info_csv_path: outputs/job_infos.csv

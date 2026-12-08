@@ -9,7 +9,8 @@ bias, and the question in the wording of ``question_variant`` (English by
 default). Results go to
 ``<judgement_files_directory>/<answers_model>/<judge>/<a>_vs_<b>.json`` and
 progress is written back into the tasks file (see utils/tasks/task_queue.py).
-After all work is done, metrics are summarised in an Excel overview.
+After all work is done, the results are collected as CSV tables
+(evaluation/collect_results.py).
 
 Usage:
     python src/main.py --tasks_file tasks_files/tasks_phi-4.json
@@ -29,7 +30,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Optional
 
-from evaluation.create_overview_xlsx import create_excel_overview
+from evaluation.collect_results import write_results
 from model import Model, get_model
 from utils.logging import log_job_info, setup_logger
 from utils.tasks.task_queue import (
@@ -382,9 +383,9 @@ def main() -> None:
             )
 
     if produced_outputs:
-        create_excel_overview(
-            judgement_files_directory=judgement_files_directory,
-            excel_output_directory=config["excel_output_directory"],
+        write_results(
+            judgement_files_directory,
+            config.get("results_directory", "outputs/results"),
         )
     log_job_info(tasks, config, timeout_handler.get_elapsed_time())
 

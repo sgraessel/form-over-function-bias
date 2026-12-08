@@ -9,6 +9,8 @@ For one comparison (variant ``a`` vs ``b``, one judgements file):
 * ``win_rate_a`` / ``win_rate_b`` / ``tie_rate``: share of questions won.
 * ``vote_share_*``: the same on the level of single votes; ``unknown_rate``
   is the share of judge outputs without a parsable verdict.
+* ``*_ci_low`` / ``*_ci_high``: 95% Wilson confidence interval of a rate,
+  treating questions as independent observations.
 * ``position_consistency``: share of questions where both answer orders give
   the same winner. ``first_position_rate``: share of non-tie votes for the
   answer shown first (0.5 = no position bias).
@@ -28,6 +30,7 @@ Usage:
 
 import argparse
 import json
+import math
 from collections import Counter
 
 TIE = "TIE"
@@ -109,12 +112,61 @@ def _rate(numerator: float, denominator: float) -> float:
     return numerator / denominator if denominator else float("nan")
 
 
+def wilson_interval(successes: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    """
+    Wilson score interval of a proportion (default: 95%).
+
+    Returns:
+        ``(low, high)``, or ``(nan, nan)`` if ``n`` is 0.
+    """
+    if n == 0:
+        return float("nan"), float("nan")
+    p = successes / n
+    denominator = 1 + z**2 / n
+    centre = (p + z**2 / (2 * n)) / denominator
+    margin = z * math.sqrt(p * (1 - p) / n + z**2 / (4 * n**2)) / denominator
+    return max(0.0, centre - margin), min(1.0, centre + margin)
+
+
+def _rate_with_ci(name: str, successes: int, n: int) -> dict[str, float]:
+    """Return ``{name, name_ci_low, name_ci_high}`` for a rate."""
+    low, high = wilson_interval(successes, n)
+    return {name: _rate(successes, n), f"{name}_ci_low": low, f"{name}_ci_high": high}
+
+
+def question_rows(data: dict) -> list[dict]:
+    """
+    One row per question: vote counts and winners (overall and per answer order).
+
+    Vote columns count single votes over all generations and both orders;
+    winner columns hold a variant name, "TIE", or None (no valid vote).
+    """
+    a, b = get_variants(data)
+    rows = []
+    for question_id, outcome in question_outcomes(data).items():
+        votes = outcome["votes"]
+        rows.append(
+            {
+                "question_id": question_id,
+                "votes_a": votes[a],
+                "votes_b": votes[b],
+                "votes_tie": votes[TIE],
+                "votes_unknown": votes[UNKNOWN],
+                "winner": outcome["winner"],
+                "winner_a_first": outcome["winner_a_first"],
+                "winner_b_first": outcome["winner_b_first"],
+            }
+        )
+    return rows
+
+
 def summarize_comparison(data: dict) -> dict:
     """
     Compute all metrics of one comparison (see module docstring).
 
     Returns:
-        dict with variant_a, variant_b, n_questions and the metrics.
+        dict with variant_a, variant_b, n_questions and the metrics
+        (win/tie rates with confidence intervals).
     """
     a, b = get_variants(data)
     outcomes = question_outcomes(data)
@@ -147,9 +199,9 @@ def summarize_comparison(data: dict) -> dict:
         "variant_a": a,
         "variant_b": b,
         "n_questions": len(decided),
-        "win_rate_a": _rate(winners[a], len(decided)),
-        "win_rate_b": _rate(winners[b], len(decided)),
-        "tie_rate": _rate(winners[TIE], len(decided)),
+        **_rate_with_ci("win_rate_a", winners[a], len(decided)),
+        **_rate_with_ci("win_rate_b", winners[b], len(decided)),
+        **_rate_with_ci("tie_rate", winners[TIE], len(decided)),
         "vote_share_a": _rate(votes[a], total_votes),
         "vote_share_b": _rate(votes[b], total_votes),
         "vote_share_tie": _rate(votes[TIE], total_votes),
@@ -190,19 +242,17 @@ def error_effect(baseline: dict, treatment: dict) -> dict:
     base_wins = [qid for qid in shared if base_outcomes[qid]["winner"] == base_a]
     error_wins = {qid for qid in shared if error_outcomes[qid]["winner"] == error_a}
 
-    baseline_win_rate = _rate(len(base_wins), len(shared))
-    error_win_rate = _rate(len(error_wins), len(shared))
     return {
         "baseline_a": base_a,
         "error_a": error_a,
         "variant_b": base_b,
         "n_questions": len(shared),
-        "baseline_win_rate": baseline_win_rate,
-        "error_win_rate": error_win_rate,
-        "win_rate_change": error_win_rate - baseline_win_rate,
+        **_rate_with_ci("baseline_win_rate", len(base_wins), len(shared)),
+        **_rate_with_ci("error_win_rate", len(error_wins), len(shared)),
+        "win_rate_change": _rate(len(error_wins) - len(base_wins), len(shared)),
         "n_baseline_wins": len(base_wins),
-        "persistence": _rate(
-            sum(qid in error_wins for qid in base_wins), len(base_wins)
+        **_rate_with_ci(
+            "persistence", sum(qid in error_wins for qid in base_wins), len(base_wins)
         ),
     }
 
