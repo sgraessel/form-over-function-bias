@@ -106,7 +106,6 @@ Every judging run ends by writing `outputs/overviews/overview.xlsx` (plus `compa
 bash scripts/bash/analyze_results.sh <en_error_vs_de.json> [<en_vs_de.json>]   # one comparison
 PYTHONPATH=src uv run python src/evaluation/error_rouge_scores.py              # how small the mistakes are
 uv run python src/export_to_xlsx.py --json_path <judgements.json> --xlsx_path out.xlsx  # read judge outputs
-sbatch scripts/slurm/start-reasoning-analysis.sh <judgements.json>             # what judges argue (needs --extra analysis)
 ```
 
 ## Project structure
@@ -130,7 +129,7 @@ sbatch scripts/slurm/start-reasoning-analysis.sh <judgements.json>             #
 - `extract_ewave_features.py` - Look up a variety's features in eWAVE
 - `export_to_xlsx.py` - Export a judgements file to Excel for reading
 - `calculate_cost.py` - Estimate Claude judging costs
-- **evaluation/** - Metrics (`analyze_results.py`), the overview, error ROUGE scores, reasoning analysis
+- **evaluation/** - Metrics (`analyze_results.py`), the overview, error ROUGE scores
 - **utils/** - Config/path helpers, logging, the task queue and the comparison generator (`utils/tasks/`)
 
 </details>
@@ -154,7 +153,6 @@ One tasks file per judge (`tasks_<model>.json`): the judge model, its generation
 Examples for our setup (bwUniCluster 3.0); they may need adjustments on your system.
 
 - `slurm/start-generate-judgements.sh` - Open-weight judges
-- `slurm/start-reasoning-analysis.sh` - Reasoning analysis of one judgements file
 - `bash/claude-*.sh`, `bash/gemini-*.sh` - Submit/retrieve API judge batches
 - `bash/analyze_results.sh` - Metrics of one comparison
 
@@ -179,7 +177,6 @@ The project uses [uv](https://docs.astral.sh/uv/) and requires Python 3.12 or hi
 ```bash
 uv sync                      # core: rewriting, API judges, metrics
 uv sync --extra vllm         # + open-weight judges on GPUs (Python 3.12/3.13 only)
-uv sync --extra analysis     # + reasoning analysis (BERTopic, NLTK, word clouds)
 ```
 
 `uv sync` installs the project in editable mode, which puts the modules in `src/` on the Python path. Alternatively, set `PYTHONPATH=src` (the scripts in `scripts/` do this).
@@ -192,7 +189,7 @@ Copy `config.yml.example` to `config.yml` and fill it in. `config.yml` is git-ig
 
 | Key | Used for |
 | --- | --- |
-| `openai_key` | Rewriting (translations, errors) and reasoning analysis |
+| `openai_key` | Rewriting (translations, errors) |
 | `huggingface_hub_token` | Gated Hugging Face judges (e.g. Llama, after accepting the license) |
 | `anthropic_api_key`, `gemini_api_key` | Claude and Gemini judges |
 | `gemini_project_id`, `gemini_input_bucket` | Gemini batch jobs (Vertex AI + Cloud Storage) |
