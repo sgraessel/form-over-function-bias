@@ -178,6 +178,7 @@ Examples for our setup (bwUniCluster 3.0); they may need adjustments on your sys
 
 - `slurm/start-generate-judgements.sh` - Open-weight judges
 - `slurm/translate-gemma.sh` - Translations with TranslateGemma
+- `slurm/status.sh` - Status of my newest job (queue, state, end of its logs)
 - `bash/claude-*.sh`, `bash/gemini-*.sh` - Submit/retrieve API judge batches
 - `bash/analyze_results.sh` - Metrics of one comparison
 
