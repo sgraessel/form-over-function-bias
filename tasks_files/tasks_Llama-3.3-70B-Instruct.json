@@ -30,6 +30,56 @@
             "a": "en",
             "b": "en_error",
             "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en",
+            "b": "de",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en",
+            "b": "fr",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en",
+            "b": "hr",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en",
+            "b": "ko",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en",
+            "b": "sv",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en_error",
+            "b": "de",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en_error",
+            "b": "fr",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en_error",
+            "b": "hr",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en_error",
+            "b": "ko",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en_error",
+            "b": "sv",
+            "status": "NOT_FINISHED"
         }
     ]
 }
