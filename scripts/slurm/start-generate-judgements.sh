@@ -1,9 +1,9 @@
 #!/bin/bash
-#SBATCH --partition="dev_gpu_h100"
+#SBATCH --partition="gpu_h100"
 #SBATCH --job-name="vllm-judgements"
 #SBATCH --output=outputs/slurm/job-%x/%j.out
 #SBATCH --error=outputs/slurm/job-%x/%j.err
-#SBATCH --time=00:30:00
+#SBATCH --time=08:00:00
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=1

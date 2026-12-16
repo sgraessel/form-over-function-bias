@@ -14,10 +14,14 @@
 # Translate answer variants with TranslateGemma (vLLM, one GPU).
 #
 # Usage (from the repository root):
-#   sbatch scripts/slurm/translate-gemma.sh de fr hr ko sv                 # all answers -> data/answers/gpt-4.1/
+#   sbatch --partition=gpu_h100 --time=01:00:00 scripts/slurm/translate-gemma.sh de fr hr ko sv
+#                                                                       # all answers -> data/answers/gpt-4.1/
 #   sbatch scripts/slurm/translate-gemma.sh preview de fr hr ko sv         # 3 answers each -> outputs/rewrites/previews/
 #   MODEL=google/translategemma-12b-it sbatch scripts/slurm/translate-gemma.sh de
 #   EXTRA="--overwrite" sbatch scripts/slurm/translate-gemma.sh de      # replace existing files
+#
+# The default partition (dev_gpu_h100) is for tests like the preview; full runs
+# go to gpu_h100 (the command-line options override the #SBATCH lines).
 #
 # The variants must be languages in experiment.json. config.yml needs
 # huggingface_hub_token (Gemma license accepted on Hugging Face).
