@@ -29,10 +29,8 @@ echo "Endtime is $(date -d "@${SLURM_JOB_END_TIME}" '+%H:%M %d-%m-%y') (${SLURM_
 
 
 module load devel/cuda/12.8
-module load devel/python/3.12.3-gnu-11.4
-module load devel/miniforge
-eval "$(conda shell.bash hook)"
-conda activate vLLM-test-clone
+# Python environment made with "uv sync --extra vllm" (see RUNNING.md).
+source .venv/bin/activate
 
 python -u src/main.py --multi_tasks_mode
 
@@ -41,7 +39,6 @@ python -u src/main.py --multi_tasks_mode
 if python src/utils/tasks/check_all_metatasks_finished.py ; then
     echo "All tasks finished, nothing more to do."
 else
-    conda deactivate
-    module unload devel/miniforge
+    deactivate
     sbatch scripts/slurm/start-generate-judgements.sh
 fi

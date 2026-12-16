@@ -51,10 +51,8 @@ echo "Time is $(date +"%H:%M %d-%m-%y") ($(date +%s))"
 echo "$ACTION $* with $MODEL"
 
 module load devel/cuda/12.8
-module load devel/python/3.12.3-gnu-11.4
-module load devel/miniforge
-eval "$(conda shell.bash hook)"
-conda activate vLLM-test-clone
+# Python environment made with "uv sync --extra vllm" (see RUNNING.md).
+source .venv/bin/activate
 
 python -u src/rewrite.py "$ACTION" "$@" --model "$MODEL" $EXTRA
 
