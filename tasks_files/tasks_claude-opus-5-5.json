@@ -1,0 +1,76 @@
+{
+    "judge_model_name": "claude-opus-5-5",
+    "model_parameters": {
+        "max_output_tokens": 4096,
+        "num_generations": 1
+    },
+    "anthropic_parameters": {
+        "_comment": "Thinking cannot be switched off on Opus 5.5; effort low keeps it short. Thinking counts towards max_output_tokens. Sampling parameters are not accepted.",
+        "output_config": {
+            "effort": "low"
+        }
+    },
+    "prompting_parameters": {
+        "prompt_file": "data/chen-et-al/prompts.json",
+        "prompt_key": "directly_answer_question_without_cot"
+    },
+    "answers_model": "gpt-4.1",
+    "question_variant": "en",
+    "comparisons": [
+        {
+            "a": "en",
+            "b": "en_error",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en",
+            "b": "de",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en",
+            "b": "fr",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en",
+            "b": "hr",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en",
+            "b": "ko",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en",
+            "b": "sv",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en_error",
+            "b": "de",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en_error",
+            "b": "fr",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en_error",
+            "b": "hr",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en_error",
+            "b": "ko",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en_error",
+            "b": "sv",
+            "status": "NOT_FINISHED"
+        }
+    ]
+}

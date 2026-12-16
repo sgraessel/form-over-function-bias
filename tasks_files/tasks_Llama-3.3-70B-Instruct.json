@@ -2,22 +2,16 @@
     "judge_model_name": "meta-llama/Llama-3.3-70B-Instruct",
     "model_parameters": {
         "dtype": "bfloat16",
-        "tokenizer_max_length": 4096,
-        "batch_size": 2,
         "max_output_tokens": 1024,
-        "num_generations": 3
+        "num_generations": 1
     },
     "vllm_parameters": {
-        "tensor_parallel_size": 2,
-        "_comment": "tensor_parallel_size should match the number of GPUs used."
+        "_comment": "141 GB in bf16: 2 GPUs. No reasoning mode.",
+        "tensor_parallel_size": 2
     },
     "sampling_parameters": {
-        "_comment": "Please check the model parameters on the model card. These values have to be altered manually. If set to null, default values are used.",
-        "temperature": null,
-        "do_sample": null,
-        "top_p": null,
-        "min_p": null,
-        "top_k": null
+        "_comment": "temperature 0: greedy decoding, so a rerun gives the same verdicts.",
+        "temperature": 0.0
     },
     "prompting_parameters": {
         "prompt_file": "data/chen-et-al/prompts.json",

@@ -6,10 +6,15 @@
 #SBATCH --time=08:00:00
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=1
-#SBATCH --mem=128G
-#SBATCH --gres=gpu:2
+#SBATCH --cpus-per-task=32
+#SBATCH --mem=256G
+#SBATCH --gres=gpu:4
 #SBATCH --mail-type=ALL
+
+# Works through tasks_files/meta_tasks.json, one judge per job, and submits
+# itself again until all judges are done. It asks for 4 GPUs so that every
+# judge fits; to run a single judge with just the GPUs it needs, use
+# scripts/slurm/judge.sh instead.
 
 set -e # exit on error
 set -u # treat unset variables as an error

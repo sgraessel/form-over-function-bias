@@ -135,6 +135,8 @@ config.yml
 *.err
 
 old/
+# ...except the tasks files of earlier judges
+!tasks_files/old/
 
 pytest.ini
 

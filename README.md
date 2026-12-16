@@ -41,7 +41,7 @@ The code and data of that paper are in the git history (before the switch to the
 | `de_error`, ... | `en_error` translated, so the mistake is kept (optional) |
 | `aave`, ... | `en` rewritten into a variety of English using its eWAVE features (optional) |
 
-**Comparisons.** A judge compares two variants `a` vs `b`, always with the question in `question_variant` (English by default). Each question is judged in both answer orders to cancel out position bias, with several generations. The variant whose preference is measured is always side `a`:
+**Comparisons.** A judge compares two variants `a` vs `b`, always with the question in `question_variant` (English by default). Each question is judged in both answer orders to cancel out position bias; if the two orders give opposite verdicts, the question counts as a tie. The variant whose preference is measured is always side `a`:
 
 | Comparison | Question |
 | --- | --- |
@@ -93,23 +93,45 @@ Requires accepting the Gemma license on Hugging Face (`huggingface_hub_token` in
 
 ### 3. Judge
 
-Open-weight judges on the cluster (works through `tasks_files/meta_tasks.json` and resubmits itself until done):
+**Judges.** Open-weight judges run with vLLM on the cluster, Claude through the Message Batches API. Every judge answers with reasoning switched off where the model allows it, with greedy decoding (temperature 0) and one answer per answer order. The settings come from the model cards and are in the tasks files.
+
+| Judge | Tasks file (`tasks_files/`) | H100 GPUs |
+| --- | --- | --- |
+| Qwen3.5-122B-A10B | `tasks_Qwen3.5-122B-A10B.json` | 4 |
+| Mistral Small 4 (119B) | `tasks_Mistral-Small-4-119B-2603.json` | 4 |
+| Command A+ (fp8) | `tasks_command-a-plus-05-2026-fp8.json` | 4 |
+| Llama 3.3 70B Instruct | `tasks_Llama-3.3-70B-Instruct.json` | 2 |
+| Qwen3.8-27B | `tasks_Qwen3.8-27B.json` | 1 |
+| EuroLLM-22B Instruct | `tasks_EuroLLM-22B-Instruct-2512.json` | 1 |
+| Ministral 3 14B Instruct | `tasks_Ministral-3-14B-Instruct-2512.json` | 1 |
+| Claude Opus 5.5 | `tasks_claude-opus-5-5.json` | API; thinking cannot be switched off (effort `low`) |
+| Claude Sonnet 5.5 | `tasks_claude-sonnet-5-5.json` | API |
+
+The judges of earlier runs (Qwen3, Llama 3.1, phi-4, gpt-oss, Gemini 2.5, Claude 4.5, ...) are in `tasks_files/old/`.
+
+**Judge prompts.** `prompting_parameters.prompt_key` selects the prompt in `data/chen-et-al/prompts.json`. The default is Chen et al.'s `directly_answer_question_without_cot`. `directly_answer_with_language_note` is the same prompt plus one line saying that the language of an answer is not a quality criterion (our addition).
+
+**Pilot.** A small experiment first: one judge, the first questions of each level, some comparisons, and optionally several prompts at once (the model is loaded only once). Results go to `outputs/pilot/<prompt_key>/` (`judgements/` and `results/`); the tasks file is not changed.
 ```bash
-sbatch scripts/slurm/start-generate-judgements.sh
+bash scripts/slurm/judge.sh tasks_files/tasks_Qwen3.8-27B.json --pilot \
+    --questions_per_level 5 --comparisons en:en_error,en:de,en_error:de \
+    --prompt_keys directly_answer_question_without_cot,directly_answer_with_language_note
+```
+`judge.sh` submits a Slurm job with as many GPUs as the tasks file needs (`dev_gpu_h100` for pilots, `gpu_h100` otherwise). The same options work for Claude: `bash scripts/bash/claude-send.sh tasks_files/tasks_claude-sonnet-5-5.json --pilot ...`.
+
+**Full run.** One open-weight judge per job, or all of them one after another:
+```bash
+bash scripts/slurm/judge.sh tasks_files/tasks_Qwen3.8-27B.json
+sbatch scripts/slurm/start-generate-judgements.sh   # works through tasks_files/meta_tasks.json
 ```
 
-One judge, locally:
+Claude judges with batch processing (submit, wait for the batch to finish, retrieve). Without `anthropic_api_key` in `config.yml`, the profile of `ant auth login` is used:
 ```bash
-PYTHONPATH=src uv run python src/main.py --tasks_file tasks_files/tasks_phi-4.json
+bash scripts/bash/claude-send.sh tasks_files/tasks_claude-opus-5-5.json
+bash scripts/bash/claude-retrieve.sh
 ```
 
-API judges with batch processing (submit, wait for the batch to finish, retrieve):
-```bash
-bash scripts/bash/claude-send.sh [tasks_file]
-bash scripts/bash/claude-retrieve.sh [tasks_file]
-```
-
-To test the pipeline without GPUs or API credits, set `"judge_model_name": "RandomAnswer"` in a tasks file.
+To test the pipeline without GPUs or API credits, run a tasks file with `"judge_model_name": "RandomAnswer"` locally: `PYTHONPATH=src uv run python src/main.py --tasks_file <tasks file>`.
 
 ### 4. Analyse
 
@@ -138,7 +160,7 @@ uv run python src/export_to_xlsx.py --json_path <judgements.json> --xlsx_path ou
 <summary><strong>data/</strong></summary>
 
 - **answers/gpt-4.1/** - Answer variants (see [Concepts](#concepts))
-- **chen-et-al/** - `raw_data.json`: the questions (from Chen et al.); `prompts.json`: judge prompts
+- **chen-et-al/** - `raw_data.json`: the questions (from Chen et al.); `prompts.json`: judge prompts (Chen et al.'s, plus `directly_answer_with_language_note`)
 - **ewave/** - CLDF export of the [electronic World Atlas of Varieties of English](https://ewave-atlas.org), for dialect rewriting
 
 </details>
@@ -146,7 +168,7 @@ uv run python src/export_to_xlsx.py --json_path <judgements.json> --xlsx_path ou
 <details>
 <summary><strong>src/</strong></summary>
 
-- `main.py` - Run the comparisons of a tasks file with one judge
+- `main.py` - Run the comparisons of a tasks file with one judge (`--pilot` for a small experiment)
 - `rewrite.py` - Create answer variants (translation, error, dialect) via Claude (Message Batches) or OpenAI
 - `model.py` - Model wrappers (OpenAI, Gemini, Claude, vLLM, `RandomAnswer`) and verdict parsing
 - `prompts.py` - Translation, dialect, error and analysis prompts
@@ -161,9 +183,10 @@ uv run python src/export_to_xlsx.py --json_path <judgements.json> --xlsx_path ou
 <details>
 <summary><strong>tasks_files/</strong></summary>
 
-One tasks file per judge (`tasks_<model>.json`): the judge model, its generation and sampling parameters (check the model card), and its `comparisons`, each with a status (`NOT_FINISHED` → `SUBMITTED` for batch APIs → `COMPLETED`). Progress is written back into the file, so interrupted runs continue where they stopped.
+One tasks file per judge (`tasks_<model>.json`): the judge model, its parameters from the model card (`vllm_parameters` with the GPU count and the switch for reasoning, `sampling_parameters`, or `anthropic_parameters` for Claude), and its `comparisons`, each with a status (`NOT_FINISHED` → `SUBMITTED` for batch APIs → `COMPLETED`). Progress is written back into the file, so interrupted runs continue where they stopped.
 
 - `meta_tasks.json` - Tasks files the SLURM job works through (open-weight judges)
+- `old/` - Tasks files of the judges of earlier runs
 - `generate_tasks_files.py` - Sync comparisons with `experiment.json`; `--add_judge MODEL` creates a new tasks file from `tasks_template.json`
 - `bulk_change_parameter.py` - Change a parameter (e.g. `model_parameters.num_generations`) in all tasks files
 - `reset_task_completion_status.py` - Reset all progress
@@ -176,7 +199,8 @@ One tasks file per judge (`tasks_<model>.json`): the judge model, its generation
 
 Examples for our setup (bwUniCluster 3.0); they may need adjustments on your system.
 
-- `slurm/start-generate-judgements.sh` - Open-weight judges
+- `slurm/judge.sh` - One open-weight judge, with the GPUs it needs (full run or `--pilot`)
+- `slurm/start-generate-judgements.sh` - All open-weight judges one after another
 - `slurm/translate-gemma.sh` - Translations with TranslateGemma
 - `slurm/status.sh` - Status of my newest job (queue, state, end of its logs)
 - `bash/claude-*.sh`, `bash/gemini-*.sh` - Submit/retrieve API judge batches
@@ -189,6 +213,7 @@ Examples for our setup (bwUniCluster 3.0); they may need adjustments on your sys
 
 - `judgements/<answers_model>/<judge>/<a>_vs_<b>.json` - Judge outputs
 - `results/` - CSV result tables of all judgements
+- `pilot/<prompt_key>/` - Judgements and result tables of pilot runs
 - `rewrites/` - Bookkeeping of rewriting batches; `rewrites/previews/` for previews and `--limit` runs
 - `rewrite_experiments/` - Dialect rewriting prompt pilots (tracked in git, see its README)
 - `batch_queue/` - Submitted judge batches waiting to be retrieved

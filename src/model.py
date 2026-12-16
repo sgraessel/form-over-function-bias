@@ -10,7 +10,7 @@ wrapper from a model name:
 * ``gemini*``           -> :class:`GeminiBatchModel` (with tasks) or :class:`GeminiModel`
 * ``claude*``           -> :class:`AnthropicBatchModel` (with tasks) or :class:`ClaudeModel`
 * ``RandomAnswer``      -> :class:`RandomAnswer` (debug judge, no API/GPU needed)
-* anything else         -> :class:`vLLMModel` if it is a Hugging Face model repo
+* anything else         -> :class:`vLLMModel` (Hugging Face repo or local model directory)
 
 Batch models are driven by environment variables (``ANTHROPIC_MODE`` /
 ``GEMINI_MODE`` = ``submit`` or ``retrieve``); see scripts/bash/*-send.sh and
@@ -30,7 +30,46 @@ from typing import Any, Optional
 from huggingface_hub import repo_exists
 from openai import OpenAI
 
+from utils.utils import config_value
+
 MAX_OUTPUT_TOKENS = 512
+
+# Start and end markers of reasoning sections in judge outputs: Qwen-style,
+# Mistral-style and Cohere-style. Judges run with reasoning switched off, so
+# these should not appear; strip_reasoning() is a safety net.
+REASONING_MARKERS = (
+    ("<think>", "</think>"),
+    ("[THINK]", "[/THINK]"),
+    ("<|START_THINKING|>", "<|END_THINKING|>"),
+)
+
+# Keys of a tasks file's "vllm_parameters" that are passed on to vllm.LLM.
+# "chat_template_kwargs" is passed to LLM.chat instead (e.g. to switch off
+# reasoning). Keys starting with "_" are comments.
+VLLM_ENGINE_KEYS = {
+    "tensor_parallel_size",
+    "max_model_len",
+    "gpu_memory_utilization",
+    "tokenizer_mode",
+    "load_format",
+    "config_format",
+    "enforce_eager",
+    "quantization",
+    "kv_cache_dtype",
+    "trust_remote_code",
+}
+# Keys of "sampling_parameters" that are passed on to vllm.SamplingParams.
+VLLM_SAMPLING_KEYS = {
+    "temperature",
+    "top_p",
+    "top_k",
+    "min_p",
+    "seed",
+    "repetition_penalty",
+    "presence_penalty",
+    "frequency_penalty",
+}
+DEFAULT_MAX_MODEL_LEN = 4096
 
 try:  # Optional dependency, required for Gemini batch I/O
     from google.cloud import storage
@@ -50,6 +89,27 @@ except ImportError:  # pragma: no cover - handled at runtime
     types = None
 
 logger = logging.getLogger(__name__)
+
+
+def strip_reasoning(text: str) -> str:
+    """
+    Remove reasoning sections from a judge response, so that only the final
+    answer is searched for a verdict.
+
+    For each marker pair: if the end marker occurs, everything up to its last
+    occurrence is dropped (this also covers templates that put the start
+    marker into the prompt). If only the start marker occurs, the reasoning
+    was cut off, and everything from the start marker on is dropped.
+
+    Example:
+        ``strip_reasoning("<think>Answer1 looks better</think>\\nAnswer2")`` -> ``"\\nAnswer2"``
+    """
+    for start, end in REASONING_MARKERS:
+        if end in text:
+            text = text.rsplit(end, 1)[1]
+        elif start in text:
+            text = text.split(start, 1)[0]
+    return text
 
 
 class Model(ABC):
@@ -137,7 +197,8 @@ class Model(ABC):
 
         A verdict is a line that consists only of "Answer1", "Answer2" or
         "Tie" (case-insensitive, optionally wrapped in punctuation such as
-        ``**Answer1**``).
+        ``**Answer1**``). Reasoning sections are ignored (see
+        :func:`strip_reasoning`); the raw response is stored unchanged.
 
         Returns:
             ``"answer1"``, ``"answer2"`` or ``"tie"`` (always lowercase: these
@@ -147,6 +208,7 @@ class Model(ABC):
 
         if not text:
             return None
+        text = strip_reasoning(text)
         pattern = r"^\s*\S*(Answer1|Answer2|Tie)\S*\s*$"
         matches = []
         for line in text.split("\n"):
@@ -161,6 +223,67 @@ class Model(ABC):
         return matches[-1]
 
 
+def _without_comments(parameters: dict) -> dict:
+    """Drop comment keys (starting with ``_``) and null values."""
+    return {
+        key: value
+        for key, value in parameters.items()
+        if not key.startswith("_") and value is not None
+    }
+
+
+def vllm_settings(model_name_or_path: str, tasks: dict) -> dict:
+    """
+    Turn a tasks file into the arguments of vllm.LLM, SamplingParams and LLM.chat.
+
+    Unknown keys in ``vllm_parameters`` or ``sampling_parameters`` raise an
+    error (a typo would otherwise silently fall back to a default). Null values
+    and keys starting with ``_`` are ignored. Models from ``mistralai`` are
+    loaded in Mistral's own format unless the tasks file says otherwise.
+
+    Returns:
+        ``{"engine": {...}, "sampling": {...}, "chat_template_kwargs": {...}}``
+
+    Raises:
+        ValueError: On an unknown key.
+    """
+    vllm_parameters = _without_comments(tasks.get("vllm_parameters", {}))
+    chat_template_kwargs = vllm_parameters.pop("chat_template_kwargs", {})
+    sampling = _without_comments(tasks.get("sampling_parameters", {}))
+    model_parameters = tasks.get("model_parameters", {})
+
+    for name, given, allowed in (
+        ("vllm_parameters", vllm_parameters, VLLM_ENGINE_KEYS),
+        ("sampling_parameters", sampling, VLLM_SAMPLING_KEYS),
+    ):
+        unknown = sorted(set(given) - allowed)
+        if unknown:
+            raise ValueError(
+                f"Unknown {name} {unknown} in the tasks file. "
+                f"Allowed: {sorted(allowed)} (and chat_template_kwargs in vllm_parameters)."
+            )
+
+    file_format = "mistral" if "mistral" in model_name_or_path.lower() else "auto"
+    engine = {
+        "tensor_parallel_size": 1,
+        "max_model_len": DEFAULT_MAX_MODEL_LEN,
+        "tokenizer_mode": file_format,
+        "load_format": file_format,
+        "config_format": file_format,
+        **vllm_parameters,
+    }
+    sampling = {
+        "n": model_parameters.get("num_generations", 1),
+        "max_tokens": model_parameters.get("max_output_tokens", MAX_OUTPUT_TOKENS),
+        **sampling,
+    }
+    return {
+        "engine": engine,
+        "sampling": sampling,
+        "chat_template_kwargs": chat_template_kwargs,
+    }
+
+
 class vLLMModel(Model):
     """Local Hugging Face model served with vLLM (open-weight judges)."""
 
@@ -171,16 +294,29 @@ class vLLMModel(Model):
         Load the model with vLLM.
 
         Args:
-            model_name_or_path: Hugging Face repo ID (or a zip file if
-                ``config["model_zipped"]`` is set; it is extracted to $TMPDIR).
+            model_name_or_path: Hugging Face repo ID or local directory (or a
+                zip file if ``config["model_zipped"]`` is set; it is extracted
+                to $TMPDIR).
             config: The loaded config.yml (``cache_dir`` is used as download dir).
-            tasks: Standard tasks file content; its ``vllm_parameters``,
-                ``model_parameters`` and ``sampling_parameters`` configure the
-                model. Sampling parameters set to null use vLLM's defaults.
+            tasks: Standard tasks file content; see :func:`vllm_settings`.
+
+        Raises:
+            ValueError: If the tasks file has unknown parameters or asks for
+                more GPUs than are visible.
         """
+        import torch
         from vllm import LLM, SamplingParams
 
         super().__init__(model_name_or_path)
+        settings = vllm_settings(model_name_or_path, tasks or {})
+        gpus_needed = settings["engine"]["tensor_parallel_size"]
+        gpus_visible = torch.cuda.device_count()
+        if gpus_visible < gpus_needed:
+            raise ValueError(
+                f"tensor_parallel_size is {gpus_needed}, but only {gpus_visible} "
+                f"GPU(s) are visible. Request {gpus_needed} GPUs "
+                f"(sbatch --gres=gpu:{gpus_needed}) or lower tensor_parallel_size."
+            )
 
         if config.get("model_zipped"):
             # unzip the model to TMPDIR if it is zipped
@@ -196,52 +332,16 @@ class vLLMModel(Model):
                 zip_ref.extractall(unzip_path)
                 model_name_or_path = unzip_path
 
-        config_mode = "mistral" if "mistral" in model_name_or_path else "auto"
-
-        # Provide default values if tasks is not provided
-        if tasks is None:
-            tasks = {
-                "vllm_parameters": {"tensor_parallel_size": 2},
-                "model_parameters": {
-                    "dtype": "bfloat16",
-                    "num_generations": 1,
-                    "max_output_tokens": MAX_OUTPUT_TOKENS,
-                },
-                "sampling_parameters": {},
-            }
-
         self.llm = LLM(
             model=model_name_or_path,
-            tensor_parallel_size=tasks["vllm_parameters"].get(
-                "tensor_parallel_size", 2
-            ),  # device_count()
-            dtype=tasks["model_parameters"].get("dtype", "bfloat16"),
-            max_model_len=4096,
-            download_dir=config.get("cache_dir", None),
-            tokenizer_mode=config_mode,
-            load_format=config_mode,
-            config_format=config_mode,
-            limit_mm_per_prompt={"image": 0},  # disable multimodal for this project
+            dtype=(tasks or {}).get("model_parameters", {}).get("dtype", "bfloat16"),
+            download_dir=config_value(config, "cache_dir"),
+            # Text only: also for models that can read images.
+            language_model_only=True,
+            **settings["engine"],
         )
-
-        # Clean up sampling parameters by removing None values
-        sampling_params = tasks.get("sampling_parameters", {})
-        for key, item in list(sampling_params.items()):
-            if item is None:
-                del sampling_params[key]
-
-        # Decide whether to use sampling or beam search
-        self.has_sampling_param = any(
-            k in sampling_params for k in ("temperature", "top_p", "min_p", "top_k")
-        )
-
-        self.sampling_params = SamplingParams(
-            n=tasks["model_parameters"].get("num_generations", 3),
-            max_tokens=tasks["model_parameters"].get(
-                "max_output_tokens", MAX_OUTPUT_TOKENS
-            ),
-            **sampling_params,
-        )
+        self.sampling_params = SamplingParams(**settings["sampling"])
+        self.chat_template_kwargs = settings["chat_template_kwargs"] or None
 
     def format_inputs(
         self,
@@ -263,7 +363,11 @@ class vLLMModel(Model):
         """Generate ``num_generations`` responses per input in one vLLM call."""
         inputs = self.format_inputs(input_texts, system_prompts)
 
-        outputs = self.llm.chat(inputs, sampling_params=self.sampling_params)
+        outputs = self.llm.chat(
+            inputs,
+            sampling_params=self.sampling_params,
+            chat_template_kwargs=self.chat_template_kwargs,
+        )
         # outputs has this format: outputs[j].output.outputs[i].text
         outputs = [
             [output.text for output in generation.outputs] for generation in outputs
@@ -589,17 +693,45 @@ class GeminiModel(Model):
         return responses
 
 
+def anthropic_client(config: dict):
+    """
+    An Anthropic client with the key from ANTHROPIC_API_KEY or config.yml.
+
+    Without a key, the client uses the profile of ``ant auth login``.
+    """
+    if anthropic is None:
+        raise ImportError("The anthropic package is required: uv sync")
+    key = config_value(config, "anthropic_api_key", "ANTHROPIC_API_KEY")
+    return anthropic.Anthropic(api_key=key) if key else anthropic.Anthropic()
+
+
+def claude_message_text(message: object) -> str:
+    """
+    The text of a Claude message: all text blocks joined, thinking blocks skipped.
+
+    A refusal (``stop_reason == "refusal"``) counts as no answer and gives ``""``.
+    """
+    stop_reason = getattr(message, "stop_reason", None)
+    if stop_reason == "refusal":
+        logger.warning("Claude declined a request (stop_reason refusal).")
+        return ""
+    if stop_reason == "max_tokens":
+        logger.warning("A Claude answer was cut off at max_tokens.")
+    texts = [
+        getattr(block, "text", "")
+        for block in getattr(message, "content", [])
+        if getattr(block, "type", None) == "text"
+    ]
+    return "\n".join(filter(None, texts)).strip()
+
+
 class ClaudeModel(Model):
     """Claude via the Anthropic Messages API, one synchronous request per generation."""
 
-    def __init__(self, model_name_or_path: str, api_key: str):
-        """Create an Anthropic client with ``api_key``."""
+    def __init__(self, model_name_or_path: str, config: dict):
+        """Create an Anthropic client (see :func:`anthropic_client`)."""
         super().__init__(model_name_or_path)
-        if anthropic is None:
-            raise ImportError(
-                "Anthropic SDK is required but not installed. Please `pip install anthropic`."
-            )
-        self.claude_client = anthropic.Anthropic(api_key=api_key)
+        self.claude_client = anthropic_client(config)
 
     def generate(
         self,
@@ -625,7 +757,7 @@ class ClaudeModel(Model):
                         messages=message,  # type: ignore
                         max_tokens=kwargs.get("max_output_tokens", MAX_OUTPUT_TOKENS),
                     )
-                    response_batch.append(response.content[0].text)  # type: ignore
+                    response_batch.append(claude_message_text(response))
                 responses.append(response_batch)
 
             return responses
@@ -1099,9 +1231,13 @@ class AnthropicBatchModel(Model):
     Claude via the Anthropic Message Batches API (submit now, retrieve later).
 
     Each input is sent ``num_generations`` times as separate requests. The
-    batch ID and the request-to-input mapping are stored in a local state file
-    named after ``job_id``. Paths can be set with ANTHROPIC_BATCH_STATE_PATH /
+    batch ID and the requests are stored in a local state file named after
+    ``job_id``. Paths can be set with ANTHROPIC_BATCH_STATE_PATH /
     ANTHROPIC_BATCH_RESULTS_PATH (or the matching config.yml keys).
+
+    The tasks file's ``anthropic_parameters`` are added to every request,
+    e.g. ``{"output_config": {"effort": "low"}}``. Sampling parameters are
+    only sent if set: current Claude models reject them.
     """
 
     def __init__(
@@ -1114,18 +1250,17 @@ class AnthropicBatchModel(Model):
         """
         Args:
             model_name_or_path: Claude model name.
-            config: The loaded config.yml (``anthropic_api_key``).
-            tasks: Standard tasks file content (generation and sampling parameters).
+            config: The loaded config.yml (``anthropic_api_key``; without a
+                key the ``ant auth login`` profile is used).
+            tasks: Standard tasks file content (generation and request parameters).
             job_id: Must be the same for submit and retrieve.
         """
         super().__init__(model_name_or_path)
-        if anthropic is None:
-            raise ImportError(
-                "Anthropic SDK is required but not installed. Please `pip install anthropic`."
-            )
-
-        self.client = anthropic.Anthropic(api_key=self._resolve_api_key(config))
+        self.client = anthropic_client(config)
         self.tasks = tasks
+        self.request_parameters = _without_comments(
+            tasks.get("anthropic_parameters", {})
+        )
         self.mode = os.getenv("ANTHROPIC_MODE", "submit").lower()
         if self.mode not in {"submit", "retrieve"}:
             raise ValueError("ANTHROPIC_MODE must be either 'submit' or 'retrieve'.")
@@ -1156,8 +1291,8 @@ class AnthropicBatchModel(Model):
         """Submit one request per (input, generation) and save the state file."""
         self._submit_batch(system_prompts, input_texts)
 
-    def retrieve_batch(self) -> list[list[str]]:
-        """Collect results of a finished batch, in original input order."""
+    def retrieve_batch(self) -> list[list[str]] | None:
+        """Collect results of a finished batch in input order, or None if it is still running."""
         return self._retrieve_batch()
 
     def format_inputs(
@@ -1177,7 +1312,7 @@ class AnthropicBatchModel(Model):
         if not requests:
             raise ValueError("No requests to submit to Anthropic.")
 
-        batch = self.client.beta.messages.batches.create(requests=requests)
+        batch = self.client.messages.batches.create(requests=requests)
         state_payload = {
             "job_id": self.job_id,
             "batch_id": batch.id,
@@ -1191,40 +1326,64 @@ class AnthropicBatchModel(Model):
             "Submitted Anthropic batch %s with %d requests.", batch.id, len(requests)
         )
 
-    def _retrieve_batch(self) -> list[list[str]]:
-        """Collect the results of a finished batch; raises if any request failed."""
+    def _retrieve_batch(self) -> list[list[str]] | None:
+        """
+        Collect the results of a finished batch, or return None if it is still running.
+
+        Requests that errored, expired or were canceled are retried once
+        synchronously (at normal prices). Refusals count as no answer.
+
+        Raises:
+            RuntimeError: If a retried request fails again.
+        """
         state = self._load_state()
         batch_id = state["batch_id"]
 
-        try:
-            decoder = self.client.beta.messages.batches.results(
-                message_batch_id=batch_id
+        batch = self.client.messages.batches.retrieve(batch_id)
+        if batch.processing_status != "ended":
+            counts = batch.request_counts
+            logger.info(
+                "Batch %s is %s: %d processing, %d succeeded.",
+                batch_id,
+                batch.processing_status,
+                counts.processing,
+                counts.succeeded,
             )
-        except anthropic.AnthropicError as exc:  # batch not ready yet
-            raise RuntimeError(
-                f"Batch {batch_id} is not ready yet or retrieval failed: {exc}"
-            ) from exc
+            return None
 
-        responses = {item.custom_id: item for item in decoder}
+        results = {
+            item.custom_id: item.result
+            for item in self.client.messages.batches.results(batch_id)
+        }
         outputs: list[list[str]] = [[] for _ in range(state["num_inputs"])]
 
         for request_info in state["requests"]:
             custom_id = request_info["custom_id"]
-            result_wrapper = responses.get(custom_id)
-            if result_wrapper is None:
-                raise RuntimeError(
-                    f"Missing result for request {custom_id} in batch {batch_id}."
+            result = results.get(custom_id)
+            result_type = getattr(result, "type", "missing")
+            if result_type == "succeeded":
+                text = claude_message_text(result.message)
+            else:
+                logger.warning(
+                    "Request %s in batch %s: %s; retrying it synchronously.",
+                    custom_id,
+                    batch_id,
+                    result_type,
                 )
-
-            result = result_wrapper.result
-            if getattr(result, "type", None) != "succeeded":
-                raise RuntimeError(
-                    f"Request {custom_id} in batch {batch_id} did not succeed: {getattr(result, 'type', None)}"
-                )
-
-            outputs[request_info["input_index"]].append(
-                self._extract_text_from_message(result.message)
-            )
+                if "params" not in request_info:
+                    raise RuntimeError(
+                        f"Request {custom_id} of batch {batch_id} failed ({result_type}) "
+                        "and its state file has no parameters to retry it."
+                    )
+                try:
+                    message = self.client.messages.create(**request_info["params"])
+                except anthropic.AnthropicError as exc:
+                    raise RuntimeError(
+                        f"Request {custom_id} of batch {batch_id} failed ({result_type}) "
+                        f"and its retry failed too: {exc}"
+                    ) from exc
+                text = claude_message_text(message)
+            outputs[request_info["input_index"]].append(text)
 
         self._write_results_file(batch_id, outputs)
         return outputs
@@ -1234,7 +1393,12 @@ class AnthropicBatchModel(Model):
         system_prompts: list[str],
         input_texts: list[str],
     ) -> tuple[list[dict[str, Any]], list[dict[str, int | str]]]:
-        """Build ``num_generations`` requests per input with custom IDs ``<input>-<generation>``."""
+        """
+        Build ``num_generations`` requests per input with custom IDs ``<input>-<generation>``.
+
+        The metadata keeps each request's parameters, so failed requests can be
+        retried when the results are retrieved.
+        """
         messages_batch = self.format_inputs(input_texts, system_prompts)
         requests = []
         request_metadata = []
@@ -1249,6 +1413,7 @@ class AnthropicBatchModel(Model):
                         "custom_id": custom_id,
                         "input_index": input_index,
                         "generation_index": generation_index,
+                        "params": params,
                     }
                 )
 
@@ -1298,6 +1463,7 @@ class AnthropicBatchModel(Model):
             )
 
         params.update(self._filtered_sampling_parameters())
+        params.update(self.request_parameters)
         return params
 
     def _filtered_sampling_parameters(self) -> dict[str, float]:
@@ -1332,15 +1498,6 @@ class AnthropicBatchModel(Model):
         logger.info(
             "Saved Anthropic batch %s results to %s", batch_id, self.results_path
         )
-
-    def _resolve_api_key(self, config: dict) -> str:
-        """API key from ANTHROPIC_API_KEY or config ``anthropic_api_key``."""
-        api_key = os.getenv("ANTHROPIC_API_KEY") or config.get("anthropic_api_key")
-        if not api_key:
-            raise ValueError(
-                "Anthropic API key missing. Set ANTHROPIC_API_KEY or config['anthropic_api_key']."
-            )
-        return api_key
 
     def _resolve_state_path(self, config: dict, job_id: str) -> Path:
         """Local state file path, made unique per ``job_id``."""
@@ -1378,17 +1535,6 @@ class AnthropicBatchModel(Model):
         else:
             results_path = results_path / f"batch_results_{job_id}.json"
         return results_path
-
-    def _extract_text_from_message(self, message: object) -> str:
-        """Join all text blocks of a Claude message."""
-        content = getattr(message, "content", [])
-        text_blocks = []
-        for block in content:
-            block_type = getattr(block, "type", None)
-            if block_type == "text":
-                text_blocks.append(getattr(block, "text", ""))
-        combined = "\n".join(filter(None, text_blocks)).strip()
-        return combined
 
 
 def get_model(
@@ -1456,36 +1602,27 @@ def get_model(
                 job_id=job_id,
             )
 
-        api_key = config.get("anthropic_api_key") or os.getenv("ANTHROPIC_API_KEY")
+        return ClaudeModel(model_name_or_path, config)
 
-        if not api_key:
-            raise ValueError(
-                "An Anthropic API key is required. Set 'anthropic_api_key' "
-                "in the config or ANTHROPIC_API_KEY in your environment."
-            )
+    # 5. Local model directory or zip file
+    if config.get("model_zipped") or os.path.isdir(model_name_or_path):
+        return vLLMModel(model_name_or_path, config, tasks)
 
-        return ClaudeModel(model_name_or_path, api_key)
-
-    # 5. Hugging Face models
-    token = config.get("huggingface_hub_token")
-
+    # 6. Hugging Face models
+    token = config_value(config, "huggingface_hub_token", "HF_TOKEN")
     try:
-        if repo_exists(
-            model_name_or_path,
-            repo_type="model",
-            token=token,
-        ):
-            if token:
-                from huggingface_hub import login
-
-                login(token=token)
-
-            return vLLMModel(model_name_or_path, config, tasks)
-
+        exists = repo_exists(model_name_or_path, repo_type="model", token=token)
     except Exception as exc:
         raise ValueError(
-            f"Could not access Hugging Face model " f"'{model_name_or_path}': {exc}"
+            f"Could not check Hugging Face model '{model_name_or_path}': {exc}"
         ) from exc
+    if not exists:
+        raise ValueError(
+            f"Model '{model_name_or_path}' is not supported: "
+            "it is neither an API model nor a Hugging Face repo."
+        )
+    if token:
+        from huggingface_hub import login
 
-    # 6. Unsupported model
-    raise ValueError(f"Model '{model_name_or_path}' is not supported.")
+        login(token=token)
+    return vLLMModel(model_name_or_path, config, tasks)

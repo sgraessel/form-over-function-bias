@@ -45,6 +45,7 @@ from extract_ewave_features import extract_features, features_to_string
 from model import OpenAIModel, get_model
 from prompts import dialect_prompt, error_prompt, src_text, translation_prompt
 from utils.utils import (
+    config_value,
     get_answers_path,
     load_config,
     load_experiment,
@@ -201,14 +202,6 @@ def assemble_records(
     return records
 
 
-def _config_value(config: dict, key: str, env: str | None = None) -> str | None:
-    """A config.yml value (or environment variable); placeholders like ``<...>`` count as unset."""
-    value = config.get(key) or (os.getenv(env) if env else None)
-    if isinstance(value, str) and value.startswith("<"):
-        return None
-    return value
-
-
 def is_claude(model_name: str) -> bool:
     """Whether ``model_name`` is rewritten through the Anthropic API."""
     return model_name.lower().startswith("claude")
@@ -237,7 +230,7 @@ class ClaudeRewriter:
         """
         if anthropic is None:
             raise ImportError("The anthropic package is required: uv sync")
-        key = _config_value(config, "anthropic_api_key", "ANTHROPIC_API_KEY")
+        key = config_value(config, "anthropic_api_key", "ANTHROPIC_API_KEY")
         # Without a key the client falls back to an `ant auth login` profile.
         self.client = anthropic.Anthropic(api_key=key) if key else anthropic.Anthropic()
         self.model_name = model_name
@@ -408,8 +401,8 @@ class TranslateGemmaRewriter:
         from transformers import AutoProcessor
         from vllm import LLM, SamplingParams
 
-        token = _config_value(config, "huggingface_hub_token", "HF_TOKEN")
-        cache_dir = _config_value(config, "cache_dir")
+        token = config_value(config, "huggingface_hub_token", "HF_TOKEN")
+        cache_dir = config_value(config, "cache_dir")
         if token:
             from huggingface_hub import login
 

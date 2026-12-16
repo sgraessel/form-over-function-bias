@@ -3,7 +3,7 @@ This script prompts the user for a parameter name and a new value, infers the co
 datatype (bool, int, float, null, list, dict), and updates that parameter for all tasks
 in the JSON files within the 'tasks_files' directory.
 
-The parameter name must be a dotted path, e.g. ``model_parameters.batch_size``.
+The parameter name must be a dotted path, e.g. ``model_parameters.max_output_tokens``.
 Run from the repository root:
     python tasks_files/bulk_change_parameter.py
 """

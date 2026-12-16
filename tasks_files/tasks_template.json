@@ -1,23 +1,19 @@
 {
+    "_comment": "Fill in from the model card. Claude judges have anthropic_parameters instead of vllm_parameters and sampling_parameters; see tasks_claude-sonnet-5-5.json.",
     "judge_model_name": null,
     "model_parameters": {
         "dtype": "bfloat16",
-        "tokenizer_max_length": 4096,
-        "batch_size": 2,
         "max_output_tokens": 1024,
-        "num_generations": 3
+        "num_generations": 1
     },
     "vllm_parameters": {
-        "tensor_parallel_size": 2,
-        "_comment": "tensor_parallel_size should match the number of GPUs used."
+        "_comment": "tensor_parallel_size = number of GPUs. chat_template_kwargs switch off reasoning, e.g. {\"enable_thinking\": false}; see the model card. Other keys: VLLM_ENGINE_KEYS in src/model.py.",
+        "tensor_parallel_size": 1,
+        "chat_template_kwargs": {}
     },
     "sampling_parameters": {
-        "_comment": "Please check the model parameters on the model card. These values have to be altered manually. If set to null, default values are used.",
-        "temperature": null,
-        "do_sample": null,
-        "top_p": null,
-        "min_p": null,
-        "top_k": null
+        "_comment": "temperature 0: greedy decoding, so a rerun gives the same verdicts.",
+        "temperature": 0.0
     },
     "prompting_parameters": {
         "prompt_file": "data/chen-et-al/prompts.json",

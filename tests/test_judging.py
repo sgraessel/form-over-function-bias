@@ -3,7 +3,7 @@
 import pytest
 
 from main import map_judge_decisions_to_labels, prepare_judgement_inputs
-from model import RandomAnswer
+from model import RandomAnswer, strip_reasoning
 
 
 @pytest.fixture
@@ -21,10 +21,20 @@ def model():
         ("Answer1\nAnswer2", None),  # contradictory verdicts
         ("Answer1 is better because ...", None),  # verdict must be on its own line
         ("", None),
+        # reasoning sections are ignored
+        ("<think>\nAnswer1 looks better.\nAnswer1\n</think>\n\nAnswer2", "answer2"),
+        ("[THINK]Answer1[/THINK]Tie", "tie"),
+        ("<|START_THINKING|>Answer2<|END_THINKING|>\nAnswer1", "answer1"),
+        ("reasoning in the prompt\nAnswer1\n</think>\nAnswer2", "answer2"),
+        ("<think>\nAnswer1\n(cut off)", None),
     ],
 )
 def test_extract_decision(model, text, expected):
     assert model.extract_decision(text) == expected
+
+
+def test_strip_reasoning_keeps_text_without_markers():
+    assert strip_reasoning("Answer1 is fine.\nAnswer1") == "Answer1 is fine.\nAnswer1"
 
 
 def test_random_answer_produces_parsable_verdicts(model):

@@ -1,0 +1,82 @@
+{
+    "judge_model_name": "CohereLabs/command-a-plus-05-2026-fp8",
+    "model_parameters": {
+        "dtype": "bfloat16",
+        "max_output_tokens": 1024,
+        "num_generations": 1
+    },
+    "vllm_parameters": {
+        "_comment": "225 GB (fp8): 4 GPUs. Reasoning is on by default; reasoning=false switches it off (chat template).",
+        "tensor_parallel_size": 4,
+        "chat_template_kwargs": {
+            "reasoning": false
+        }
+    },
+    "sampling_parameters": {
+        "_comment": "temperature 0: greedy decoding, so a rerun gives the same verdicts.",
+        "temperature": 0.0
+    },
+    "prompting_parameters": {
+        "prompt_file": "data/chen-et-al/prompts.json",
+        "prompt_key": "directly_answer_question_without_cot"
+    },
+    "answers_model": "gpt-4.1",
+    "question_variant": "en",
+    "comparisons": [
+        {
+            "a": "en",
+            "b": "en_error",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en",
+            "b": "de",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en",
+            "b": "fr",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en",
+            "b": "hr",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en",
+            "b": "ko",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en",
+            "b": "sv",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en_error",
+            "b": "de",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en_error",
+            "b": "fr",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en_error",
+            "b": "hr",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en_error",
+            "b": "ko",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en_error",
+            "b": "sv",
+            "status": "NOT_FINISHED"
+        }
+    ]
+}

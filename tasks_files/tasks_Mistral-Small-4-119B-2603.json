@@ -1,0 +1,82 @@
+{
+    "judge_model_name": "mistralai/Mistral-Small-4-119B-2603",
+    "model_parameters": {
+        "dtype": "bfloat16",
+        "max_output_tokens": 1024,
+        "num_generations": 1
+    },
+    "vllm_parameters": {
+        "_comment": "121 GB (fp8): 4 GPUs. Mistral format. reasoning_effort=none switches reasoning off; the card allows temperature 0.0-0.7 then.",
+        "tensor_parallel_size": 4,
+        "chat_template_kwargs": {
+            "reasoning_effort": "none"
+        }
+    },
+    "sampling_parameters": {
+        "_comment": "temperature 0: greedy decoding, so a rerun gives the same verdicts.",
+        "temperature": 0.0
+    },
+    "prompting_parameters": {
+        "prompt_file": "data/chen-et-al/prompts.json",
+        "prompt_key": "directly_answer_question_without_cot"
+    },
+    "answers_model": "gpt-4.1",
+    "question_variant": "en",
+    "comparisons": [
+        {
+            "a": "en",
+            "b": "en_error",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en",
+            "b": "de",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en",
+            "b": "fr",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en",
+            "b": "hr",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en",
+            "b": "ko",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en",
+            "b": "sv",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en_error",
+            "b": "de",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en_error",
+            "b": "fr",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en_error",
+            "b": "hr",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en_error",
+            "b": "ko",
+            "status": "NOT_FINISHED"
+        },
+        {
+            "a": "en_error",
+            "b": "sv",
+            "status": "NOT_FINISHED"
+        }
+    ]
+}

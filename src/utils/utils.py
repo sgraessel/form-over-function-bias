@@ -17,7 +17,7 @@ ANSWERS_DIR = "data/answers"
 EXPERIMENT_FILE = "experiment.json"
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse the command line arguments of main.py and the task helper scripts."""
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -43,13 +43,53 @@ def parse_args() -> argparse.Namespace:
         default="tasks_files/meta_tasks.json",
         help="Path to the meta tasks JSON file.",
     )
-    return parser.parse_args()
+    pilot = parser.add_argument_group(
+        "pilot runs",
+        "A small experiment on part of the data. Results go to --pilot_dir; "
+        "the statuses in the tasks file are not changed.",
+    )
+    pilot.add_argument("--pilot", action="store_true", help="Run a pilot.")
+    pilot.add_argument(
+        "--questions_per_level",
+        type=int,
+        help="Judge the first N questions of every level (default 5).",
+    )
+    pilot.add_argument(
+        "--comparisons",
+        type=str,
+        help="Only these comparisons of the tasks file, e.g. en:en_error,en:de,en_error:de "
+        "(default: all).",
+    )
+    pilot.add_argument(
+        "--prompt_keys",
+        type=str,
+        help="Judge prompts to run, comma-separated (default: the tasks file's prompt_key).",
+    )
+    pilot.add_argument(
+        "--pilot_dir",
+        type=str,
+        default="outputs/pilot",
+        help="Output directory of pilot runs (default outputs/pilot).",
+    )
+    return parser.parse_args(argv)
 
 
 def load_config(path: str) -> dict:
     """Load the YAML config (API keys, output directories, ...); see config.yml.example."""
     with open(path, "r") as f:
         return yaml.safe_load(f)
+
+
+def config_value(config: dict, key: str, env: str | None = None) -> str | None:
+    """
+    A config.yml value, or else the environment variable ``env``.
+
+    Placeholders from config.yml.example such as ``<your_token_here>`` count as unset.
+    """
+    value = config.get(key) or (os.getenv(env) if env else None)
+    if isinstance(value, str) and value.startswith("<"):
+        return None
+    return value
 
 
 def load_experiment(path: str = EXPERIMENT_FILE) -> dict:
