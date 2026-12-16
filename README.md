@@ -68,15 +68,28 @@ uv run python tasks_files/generate_tasks_files.py
 
 ### 2. Create the answer variants
 
-`en` and `en_error` already exist. For each language:
+`en` and `en_error` already exist. Create the languages (several variants per command are fine):
 
 ```bash
-uv run python src/rewrite.py preview de     # 3 answers, synchronous: check the prompt first
-uv run python src/rewrite.py submit de      # OpenAI Batch API, all answers
-uv run python src/rewrite.py retrieve de    # after the batch has finished -> data/answers/gpt-4.1/de.jsonl
+uv run python src/rewrite.py preview de fr hr ko sv   # 3 answers each, synchronous: check the output first
+uv run python src/rewrite.py submit de fr hr ko sv    # Anthropic Message Batches, all answers (50% price)
+uv run python src/rewrite.py retrieve de fr hr ko sv  # once finished (usually < 1 h) -> data/answers/gpt-4.1/<id>.jsonl
 ```
 
-The same commands create `en_error` (`--overwrite` to replace the existing file), `de_error` and dialects. `--model` picks the rewriting model (default `gpt-4.1`).
+`retrieve` reports a batch that is still running and can simply be run again later. Requests that failed in the batch are retried synchronously.
+
+The rewriting model is `claude-opus-5-5` by default (`--effort`, default `medium`); `--model gpt-4.1` uses the OpenAI Batch API instead. Claude needs `anthropic_api_key` in `config.yml`, `ANTHROPIC_API_KEY`, or a profile from `ant auth login`. Whether questions are translated too is set by `translate_questions` in `experiment.json` (currently `false`: only answers).
+
+The same commands create `en_error` (`--overwrite` to replace the existing file), `de_error` and dialects.
+
+**Open-weight alternative: TranslateGemma** (`google/translategemma-{4b,12b,27b}-it`, translations only, no prompt). It runs with vLLM on a GPU, so there is no batch step; `run` translates all answers at once:
+
+```bash
+sbatch scripts/slurm/translate-gemma.sh preview de fr hr ko sv   # 3 answers each
+sbatch scripts/slurm/translate-gemma.sh de fr hr ko sv           # all answers (27B on one H100)
+```
+
+Requires accepting the Gemma license on Hugging Face (`huggingface_hub_token` in `config.yml`). To keep translations from both Claude and TranslateGemma, give them different variant IDs in `experiment.json`, e.g. `"de": "German"` and `"de_tg": "German"`; TranslateGemma's language code comes from the language name (`LANGUAGE_CODES` in `rewrite.py`).
 
 ### 3. Judge
 
@@ -134,7 +147,7 @@ uv run python src/export_to_xlsx.py --json_path <judgements.json> --xlsx_path ou
 <summary><strong>src/</strong></summary>
 
 - `main.py` - Run the comparisons of a tasks file with one judge
-- `rewrite.py` - Create answer variants (translation, error, dialect) via the OpenAI API
+- `rewrite.py` - Create answer variants (translation, error, dialect) via Claude (Message Batches) or OpenAI
 - `model.py` - Model wrappers (OpenAI, Gemini, Claude, vLLM, `RandomAnswer`) and verdict parsing
 - `prompts.py` - Translation, dialect, error and analysis prompts
 - `extract_ewave_features.py` - Look up a variety's features in eWAVE
@@ -164,6 +177,7 @@ One tasks file per judge (`tasks_<model>.json`): the judge model, its generation
 Examples for our setup (bwUniCluster 3.0); they may need adjustments on your system.
 
 - `slurm/start-generate-judgements.sh` - Open-weight judges
+- `slurm/translate-gemma.sh` - Translations with TranslateGemma
 - `bash/claude-*.sh`, `bash/gemini-*.sh` - Submit/retrieve API judge batches
 - `bash/analyze_results.sh` - Metrics of one comparison
 
@@ -204,7 +218,7 @@ Copy `config.yml.example` to `config.yml` and fill it in. `config.yml` is git-ig
 | `huggingface_hub_token` | Gated Hugging Face judges (e.g. Llama, after accepting the license) |
 | `anthropic_api_key`, `gemini_api_key` | Claude and Gemini judges |
 | `gemini_project_id`, `gemini_input_bucket` | Gemini batch jobs (Vertex AI + Cloud Storage) |
-| `cache_dir` | Model download directory (use a workspace, not your home directory, on the cluster) |
+| `cache_dir` | Optional model download directory. On the cluster leave it out: the Slurm scripts set `HF_HOME` to the workspace `models` (`ws_allocate models 60`) |
 | `judgement_files_directory`, `results_directory`, `run_info_csv_path` | Where judge outputs, result tables and the job log go |
 
 API keys can also be set as `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and `GEMINI_API_KEY`. Batch runs read further settings from the environment (`ANTHROPIC_MODE`/`GEMINI_MODE`, `*_BATCH_STATE_PATH`, ...); see the class docstrings in `src/model.py`.

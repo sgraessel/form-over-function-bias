@@ -152,3 +152,6 @@ outputs/rewrites/
 # Personal presentation drafts and literature
 kolloquium/
 literature/
+
+# Personal run guide
+RUNNING.md

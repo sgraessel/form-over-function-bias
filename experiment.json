@@ -8,6 +8,7 @@
         "  dialects:       variant ID -> eWAVE variety name (rewritten with eWAVE features).",
         "  error_translations: also create <language><error_suffix> by translating the English error answers.",
         "  all_pairs:      judge every pair of non-error variants, not only English vs. the others.",
+        "  translate_questions: also translate/rewrite the questions (false: the question stays English).",
         "  question_variant: the variant whose question wording the judge sees.",
         "After editing, run: python tasks_files/generate_tasks_files.py"
     ],
@@ -15,7 +16,14 @@
     "source_variant": "en",
     "error_suffix": "_error",
     "question_variant": "en",
-    "languages": {},
+    "translate_questions": false,
+    "languages": {
+        "de": "German",
+        "fr": "French",
+        "hr": "Croatian",
+        "ko": "Korean",
+        "sv": "Swedish"
+    },
     "dialects": {},
     "error_translations": false,
     "all_pairs": false,

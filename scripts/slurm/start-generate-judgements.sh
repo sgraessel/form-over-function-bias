@@ -14,7 +14,14 @@
 set -e # exit on error
 set -u # treat unset variables as an error
 
-# export HF_HOME=/pfs/work9/workspace/scratch/hd_dg324-models
+# Model weights are cached in the workspace "models" (create it once with:
+# ws_allocate models 60), so they are downloaded only once. See RUNNING.md.
+MODELS_WS="$(ws_find models 2>/dev/null || true)"
+if [ -z "$MODELS_WS" ]; then
+    echo "Workspace 'models' not found. Create it with: ws_allocate models 60" >&2
+    exit 1
+fi
+export HF_HOME="$MODELS_WS/huggingface"
 export PYTHONPATH="$(pwd)/src:${PYTHONPATH:-}"
 
 echo "Time is $(date +"%H:%M %d-%m-%y") ($(date +%s))"
